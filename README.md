@@ -47,10 +47,13 @@ selon la brique :
   l'infra [M8S-AstroCtrl](https://github.com/remis-astr/M8S-AstroCtrl) sans
   changement côté monture/guidage.
 - **Halide** : conservé côté Pi (contrairement à Multicam, qui délègue à
-  WebGPU navigateur) — voir `backend/halide/README.md`. Le lucky stack RAW
-  reprendra l'algorithme d'alignement par grille de points de Multicam
-  (supérieur au simple décalage global actuel) mais calculé en Halide sur
-  le Pi plutôt qu'en WebGPU dans le navigateur.
+  WebGPU navigateur) — voir `backend/halide/README.md`. Principe appliqué
+  partout : **Halide/Multicam là où c'est mesuré gagnant, pas par principe.**
+  Ex. Lucky Stack RAW aligne par grille de points façon Multicam, mais via
+  `cv2.matchTemplate` (mesuré 2.5× plus rapide que le pipeline Halide maison
+  à qualité égale) ; Galaxy accélère le flou par pyramide (algo) et fusionne
+  le Frangi en Halide ; Collimation ne met pas de Halide (HoughCircles cv2
+  déjà <1ms).
 - **Réglages fins** : gain et balance RVB réglables au dixième
   (`backend/api/routes_control.py`), pas au pas entier comme Rpicamera2.
 
@@ -69,21 +72,23 @@ backend/
     routes_guide.py     # contrat M8S : /guide/frame + /ws/control
     routes_raw_stream.py # /ws/raw, flux interactif pour l'UI
     routes_static.py
-  modes/               # un sous-paquet par mode métier, vide pour l'instant
-    lucky_stack/
-    live_stack/
-    jsk_live/
-    galaxy/
-    collimation/
-    minicam/
+  modes/               # un sous-paquet par mode métier
+    lucky_stack/        # ✅ moteur complet (score pyrDown + align NCC + stack)
+    live_stack/         # ✅ align étoiles (porté Rpicamera2) + stack Halide
+    jsk_live/           # ✅ HDR single-frame + débruitage (chemin Halide)
+    galaxy/             # ✅ Frangi/LoG/USM, flou pyramidal + kernel Halide
+    collimation/        # ✅ détection cercles Newton HoughCircles
+    minicam/            # intégration (relais finder) + polar_align.py (✅ core)
   capture/             # acquisition de base, transverse aux modes
-    fits_writer.py      # écriture FITS (repris de Multicam)
+    fits_writer.py      # ✅ écriture FITS (repris de Multicam)
+    ser.py               # ✅ lecture/écriture SER (rejeu vidéos planétaires)
     video.py             # vide — à porter de Rpicamera2
     timelapse.py          # vide — pattern Multicam
     allsky.py              # vide — à porter de Rpicamera2
-  halide/              # pipelines Halide, un par mode, portés au fur et à mesure
+  halide/              # pipelines Halide (build depuis sources, Makefile)
 web/
   index.html, static/  # une seule UI HTML, locale = distante
+deploy/                # overlay Pi : service systemd, AP WiFi, DHCP
 start_rpicamera3.sh    # lancement local : backend + Chromium kiosk 1024x600
 ```
 
@@ -98,19 +103,43 @@ python3 -m venv .venv
 Sans caméra réelle ou avec un libcamera cassé, le serveur démarre quand
 même (`camera_error` renvoyé par `/api/health`) — l'UI reste joignable.
 
+## État des modes
+
+Les 6 moteurs de calcul sont faits et validés (sur données réelles ou
+synthétiques selon disponibilité) :
+
+| Mode | État | Validation |
+|---|---|---|
+| Lucky Stack RAW | ✅ moteur complet | Jupiter réel : NCC > FFT (netteté + visuel), 1.1s/stack |
+| Live Stack | ✅ moteur complet | champ d'étoiles synthétique : 40 étoiles nettes vs 313 floues |
+| JSK Live | ✅ moteur complet | RAW12 réel : chemins Halide 32-61ms, ≈ numpy |
+| Galaxy | ✅ moteur complet | synthétique : 9.4s→1.07s (8.8×), sortie identique |
+| Collimation | ✅ moteur complet | round-trip d'échelle vérifié multi-résolution, <1ms |
+| MiniCam | intégration + polar align core | relais testé vs M8S réel ; polar align exact |
+
 ## Pas encore fait
 
-- Aucun mode métier (Lucky Stack, Live Stack, JSK, Galaxy, Collimation,
-  MiniCam) n'est encore implémenté — socle posé, pipelines ensuite, un par
-  un, en commençant par Lucky Stack RAW.
-- Vidéo, Timelapse et AllSky scaffoldés mais vides (voir `backend/capture/`).
-  Photo (PNG + FITS) implémenté et testé sur IMX585 réel.
-- Lancement kiosk plein écran (`start_rpicamera3.sh`) écrit mais pas
-  encore validé visuellement : environnement de dev multi-écran (labwc/
-  Wayland + sortie HDMI secondaire) rend le test délicat à distance — à
-  valider directement sur le terrain, en conditions réelles d'utilisation.
-- Pas de déploiement overlay (`etc/`, systemd, réseau AP/station) — à
-  reprendre de Multicam une fois le backend applicatif stabilisé.
-- Évaluation noyau/OS (débit RAW12, driver IMX585 custom, latence temps
-  réel pour le guidage) — en attente, non bloquante pour le développement
-  applicatif.
+- **Interface web par mode** : seul le socle (preview + gain + panneau
+  MiniCam) existe. Chaque moteur tourne en calcul pur, pas encore relié à
+  une page web dédiée ni aux routes API de son mode. C'est le gros morceau
+  restant : construire l'UI web (une page par mode) qui pilote ces moteurs.
+- **Vidéo, Timelapse, AllSky** : scaffoldés mais vides (`backend/capture/`).
+  Photo (PNG+FITS) et SER (lecture/écriture) faits et testés.
+- **Polar Align** : cœur de calcul porté et validé ; manque l'UI web (l'ancienne
+  était Pygame) et l'intégration plate-solving ASTAP qui fournit les captures.
+- **Déploiement** : overlay AP/systemd/DHCP écrit (`deploy/`) mais pas appliqué
+  ni testé sur le Pi de terrain. L'overlay réseau complet de Multicam
+  (bascule auto AP/client, USB-gadget, relais nftables M8S) reste à reprendre
+  si besoin.
+- **Kiosk plein écran** (`start_rpicamera3.sh`) : écrit, pas validé
+  visuellement (env de dev multi-écran) — à valider sur le terrain.
+- **Évaluation noyau/OS** (débit RAW12, driver IMX585, latence guidage) —
+  en attente, non bloquante.
+
+## Note données de validation
+
+Beaucoup de modes sont validés sur données synthétiques ou de rejeu (SER
+Jupiter ZWO 8-bit, RAW12 de test), faute de vraies captures IMX585 sous le
+ciel. La mécanique et les performances des pipelines sont prouvées ; un
+passage sur de vraies cibles (planète 12-bit, galaxie, étoile défocalisée)
+reste à faire quand des captures seront disponibles.
