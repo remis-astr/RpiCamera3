@@ -16,6 +16,7 @@ from backend.api.routes_capture import router as capture_router
 from backend.api.routes_control import router as control_router
 from backend.api.routes_guide import router as guide_router
 from backend.api.routes_health import router as health_router
+from backend.api.routes_minicam import router as minicam_router
 from backend.api.routes_preview import router as preview_router, start_preview_loop, stop_preview_loop
 from backend.api.routes_raw_stream import router as raw_router
 from backend.api.routes_static import router as static_router
@@ -30,6 +31,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     cfg = load_config()
     app.state.ui_name = cfg["ui"]["name"]
     app.state.role_mode = cfg["role"]["mode"]
+    app.state.minicam_address = cfg["minicam"]["address"]
+    app.state.minicam_ui_url = cfg["minicam"]["ui_url"]
     app.state.rgb_balance = (1.0, 1.0, 1.0)
     app.state.raw_clients = 0
     app.state.guide_hold_until = 0.0
@@ -73,6 +76,7 @@ def create_app() -> FastAPI:
     app.include_router(control_router)
     app.include_router(guide_router)
     app.include_router(preview_router)
+    app.include_router(minicam_router)
     app.include_router(raw_router)
     app.mount("/static", StaticFiles(directory=str(WEB_DIR / "static")), name="static")
     return app

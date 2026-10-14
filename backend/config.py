@@ -35,6 +35,12 @@ _DEFAULTS: dict[str, Any] = {
     # Nom affiché par l'UI (titre d'onglet, logo) — seule valeur distinguant
     # deux déploiements du même code (caméra principale vs MiniCam distante).
     "ui": {"name": "Rpicamera3"},
+    # Appareil MiniCam secondaire (Pi Zero sous Minicam = Multicam + IMU). Il a
+    # sa propre UI web complète (finder/AstroHopper/GoTo) ; Rpicamera3 s'y
+    # connecte en client pour le flux finder inline (via son /guide/frame, même
+    # contrat que Rpicamera3 expose) et renvoie vers son UI. address vide =
+    # pas de MiniCam configuré. ui_url : page web du MiniCam (son AP WiFi).
+    "minicam": {"address": "", "ui_url": "http://192.168.4.1/"},
 }
 
 

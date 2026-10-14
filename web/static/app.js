@@ -33,3 +33,33 @@ slider.addEventListener("input", () => {
   pending = setTimeout(() => sendGain(value), 80);
 });
 
+// ── MiniCam : finder inline (polling) + lien vers l'UI complète ──────────────
+let minicamTimer = null;
+
+async function initMiniCam() {
+  const info = await (await fetch("/api/minicam/info")).json();
+  const panel = document.getElementById("minicam-panel");
+  if (!info.configured) {
+    panel.hidden = true;
+    if (minicamTimer) { clearInterval(minicamTimer); minicamTimer = null; }
+    return;
+  }
+  panel.hidden = false;
+  const link = document.getElementById("minicam-ui-link");
+  link.href = info.ui_url || "#";
+  const finder = document.getElementById("minicam-finder");
+  const status = document.getElementById("minicam-status");
+  // Polling de la frame finder : cache-bust par timestamp, ~4 fps suffisent
+  // pour pointer. onerror → MiniCam injoignable (éteint / hors réseau).
+  if (!minicamTimer) {
+    minicamTimer = setInterval(() => {
+      finder.src = "/api/minicam/finder_frame.jpg?t=" + Date.now();
+    }, 250);
+    finder.onerror = () => { status.textContent = "MiniCam injoignable"; };
+    finder.onload = () => { status.textContent = ""; };
+  }
+}
+
+initMiniCam();
+setInterval(initMiniCam, 10000);  // re-détecte si le MiniCam apparaît/disparaît
+
