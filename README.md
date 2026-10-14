@@ -10,16 +10,34 @@ successifs. Objectif : repartir sur un socle propre et modulaire, un mode
 Lucky Stack, Live Stack, JSK Live, Galaxy, Collimation, MiniCam.
 (Moon Mineral et Solar laissés de côté pour l'instant.)
 
+## Capture de base
+
+En plus des modes ci-dessus : Photo (still JPEG/PNG/FITS), Vidéo (H.264,
+MJPEG, YUV420, RAW→SER), Timelapse, AllSky. Pas des "modes" de traitement
+comme Lucky Stack et consorts — une couche d'acquisition transverse, dans
+`backend/capture/` plutôt que `backend/modes/`. Deux sources différentes
+selon la brique :
+- **Photo + Timelapse** : Multicam a l'équivalent exact (`routes_capture.py`
+  / `routes_photos.py` / `routes_timelapse.py`) — repris directement. Photo
+  (PNG + FITS) déjà implémenté et testé sur IMX585 réel.
+- **Vidéo + AllSky** : aucun équivalent chez Multicam (il ne fait que du
+  still/guidage) — à porter depuis Rpicamera2 (`libastrostack/allsky.py`
+  pour le contrôleur auto-gain AllSky ; le pipeline RAW→SER et les modes
+  zoom/ROI haute cadence pour Vidéo). Pas encore implémenté.
+
 ## Décisions d'architecture
 
 - **Backend** : FastAPI + uvicorn, un seul serveur. Modèle repris de
   [Multicam](https://github.com/remis-astr/Multicam) : un process, une API,
   servant à la fois la page HTML locale (écran tactile en navigateur
-  kiosk) et l'accès distant — pas deux interfaces à maintenir. Point encore
-  ouvert : vérifier en conditions réelles sur l'écran tactile du Pi 5 que
-  la réactivité d'un navigateur suffit par rapport à l'actuel Pygame ; si
-  ce n'est pas le cas pour certains gestes (focus manuel, déclenchement),
-  on gardera un accès GPIO direct côté backend indépendant de l'UI.
+  kiosk, plein écran 1024×600) et l'accès distant — pas deux interfaces à
+  maintenir, le mode distant reprend directement le modèle Multicam
+  (même page, servie sur le réseau). Tranché : HTML partout, Pygame
+  abandonné. Testé sur le vrai écran tactile du Pi 5 (preview live +
+  slider de gain au dixième) avant de trancher — voir CSS `web/static/
+  style.css` pensée pour tenir sans scroll en 1024×600 avec de grandes
+  cibles tactiles. Les boutons GPIO physiques restent lus côté backend
+  (gpiozero), indépendamment de l'UI — aucune latence ajoutée sur ce point.
 - **Multi-capteur** : registre déclaratif (`backend/camera/sensors.py`),
   pas une classe par capteur — même modèle que Multicam. IMX585 par défaut,
   IMX678/662/327/462 pour les unités MiniCam distantes.
@@ -58,9 +76,15 @@ backend/
     galaxy/
     collimation/
     minicam/
+  capture/             # acquisition de base, transverse aux modes
+    fits_writer.py      # écriture FITS (repris de Multicam)
+    video.py             # vide — à porter de Rpicamera2
+    timelapse.py          # vide — pattern Multicam
+    allsky.py              # vide — à porter de Rpicamera2
   halide/              # pipelines Halide, un par mode, portés au fur et à mesure
 web/
   index.html, static/  # une seule UI HTML, locale = distante
+start_rpicamera3.sh    # lancement local : backend + Chromium kiosk 1024x600
 ```
 
 ## Lancer en dev
@@ -76,9 +100,15 @@ même (`camera_error` renvoyé par `/api/health`) — l'UI reste joignable.
 
 ## Pas encore fait
 
-- Aucun mode métier n'est encore implémenté : le socle (serveur, capteurs,
-  contrat M8S, réglages) est en place, les pipelines viennent ensuite,
-  un par un, en commençant par Lucky Stack RAW.
+- Aucun mode métier (Lucky Stack, Live Stack, JSK, Galaxy, Collimation,
+  MiniCam) n'est encore implémenté — socle posé, pipelines ensuite, un par
+  un, en commençant par Lucky Stack RAW.
+- Vidéo, Timelapse et AllSky scaffoldés mais vides (voir `backend/capture/`).
+  Photo (PNG + FITS) implémenté et testé sur IMX585 réel.
+- Lancement kiosk plein écran (`start_rpicamera3.sh`) écrit mais pas
+  encore validé visuellement : environnement de dev multi-écran (labwc/
+  Wayland + sortie HDMI secondaire) rend le test délicat à distance — à
+  valider directement sur le terrain, en conditions réelles d'utilisation.
 - Pas de déploiement overlay (`etc/`, systemd, réseau AP/station) — à
   reprendre de Multicam une fois le backend applicatif stabilisé.
 - Évaluation noyau/OS (débit RAW12, driver IMX585 custom, latence temps

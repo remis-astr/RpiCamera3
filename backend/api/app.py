@@ -12,9 +12,11 @@ from starlette.requests import Request
 
 from backend.camera.controller import CameraController
 from backend.config import load_config
+from backend.api.routes_capture import router as capture_router
 from backend.api.routes_control import router as control_router
 from backend.api.routes_guide import router as guide_router
 from backend.api.routes_health import router as health_router
+from backend.api.routes_preview import router as preview_router, start_preview_loop, stop_preview_loop
 from backend.api.routes_raw_stream import router as raw_router
 from backend.api.routes_static import router as static_router
 
@@ -43,9 +45,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # permettre de corriger la situation à distance.
         log.exception("Caméra indisponible au démarrage")
         app.state.camera_error = str(exc)
+    else:
+        start_preview_loop(app)
 
     yield
 
+    stop_preview_loop(app)
     camera.close()
 
 
@@ -64,8 +69,10 @@ def create_app() -> FastAPI:
     app.add_middleware(COOPCOEPMiddleware)
     app.include_router(static_router)
     app.include_router(health_router)
+    app.include_router(capture_router)
     app.include_router(control_router)
     app.include_router(guide_router)
+    app.include_router(preview_router)
     app.include_router(raw_router)
     app.mount("/static", StaticFiles(directory=str(WEB_DIR / "static")), name="static")
     return app

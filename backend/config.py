@@ -22,7 +22,10 @@ CONFIG_PATH = Path("/etc/rpicamera3/config.toml")
 STATE_PATH = Path("/var/lib/rpicamera3/state.json")
 
 _DEFAULTS: dict[str, Any] = {
-    "camera": {"sensor": "imx585", "default_gain": 1.0, "default_exposure_ms": 100.0, "raw_mode": "native"},
+    # 1080p_bin par défaut (pas "native") : à 3856x2180, l'encodage JPEG de
+    # la preview plafonne à ~5 fps sur CPU (PIL) — goulot d'encodage, pas de
+    # cadence capteur. "native" reste réservé aux captures ponctuelles.
+    "camera": {"sensor": "imx585", "default_gain": 1.0, "default_exposure_ms": 100.0, "raw_mode": "1080p_bin"},
     "network": {"usb_ip": "192.168.7.3", "usb_prefix": 24},
     "api": {"host": "0.0.0.0", "port": 8000, "ws_deflate": False},
     # Rôle de cette instance dans l'infra M8S : "standalone" (page HTML locale

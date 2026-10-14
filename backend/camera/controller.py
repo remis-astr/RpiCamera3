@@ -41,21 +41,34 @@ class CameraController:
         self.profile: SensorProfile = get_sensor_profile(sensor_name)
         self.raw_mode: str = raw_mode_name or self.profile.raw_modes[0].name
         self._picam2 = None
+        self._raw_stride: int | None = None
 
     @property
     def current_raw_mode(self) -> RawMode:
         return self.profile.get_raw_mode(self.raw_mode)
 
     def open(self) -> None:
+        from backend.camera.libcamera_env import use_custom_libcamera
+
+        use_custom_libcamera()
         from picamera2 import Picamera2  # import tardif : absent/cassé hors Pi
 
         mode = self.current_raw_mode
         picam2 = Picamera2()
         config = picam2.create_video_configuration(
-            raw={"size": mode.size, "format": mode.format},
+            # unpacked=True : sur Pi 5, le pipeline PiSP/CFE livre par défaut
+            # le flux "raw" en RGGB_PISP_COMP1 (companding compressé avec
+            # perte), même en demandant explicitement un format *_CSI2P —
+            # unpacked force un vrai flux linéaire non compressé (SRGGB16,
+            # 16 bits/pixel conteneur pour une précision réelle de
+            # mode.format, ex. 12 bits). Vérifié empiriquement sur IMX585 :
+            # sans ce flag, stride/framesize correspondent à du compressé,
+            # pas aux bits/pixel attendus.
+            raw={"size": mode.size, "format": "SRGGB" + str(bits_from_format(mode.format)), "unpacked": True},
             main={"size": mode.delivered_size},
         )
         picam2.configure(config)
+        self._raw_stride = picam2.camera_configuration()["raw"]["stride"]
         picam2.start()
         self._picam2 = picam2
         log.info("Caméra ouverte: %s / mode %s (%s)", self.profile.name, mode.name, mode.size)
@@ -87,7 +100,7 @@ class CameraController:
         meta = FrameMeta(
             width=mode.delivered_size[0],
             height=mode.delivered_size[1],
-            stride=buf.strides[0] if hasattr(buf, "strides") else mode.size[0],
+            stride=self._raw_stride,
             bits=bits_from_format(mode.format),
             bayer=mode.bayer,
             raw_mode=mode.name,
@@ -99,6 +112,36 @@ class CameraController:
             wall_time=time.time(),
         )
         return bytes(buf), meta
+
+    def capture_raw_array(self):
+        """Frame RAW en array numpy uint16 (height, width), valeurs linéaires
+        sur `mode.format` bits. Simple par rapport à l'équivalent Multicam
+        (_unpack_raw12/_unpack_raw10 en bit-packing manuel) parce que notre
+        flux raw est déjà configuré `unpacked=True` (voir open()) — chaque
+        pixel est déjà un uint16 entier, il n'y a que le padding de stride à
+        retirer, pas de bits à extraire d'un empaquetage 12/10 bits sur 3/5
+        octets."""
+        import numpy as np
+
+        payload, meta = self.capture_raw_packed()
+        row_words = meta.stride // 2
+        array = np.frombuffer(payload, dtype="<u2").reshape(-1, row_words)
+        return array[: meta.height, : meta.width], meta
+
+    def capture_preview_jpeg(self, quality: int = 80) -> bytes:
+        """Snapshot JPEG du flux ISP "main" — utilisé par la preview live
+        de l'UI, jamais par le chemin /guide/frame (raw, non traité)."""
+        import io
+
+        from PIL import Image
+
+        if self._picam2 is None:
+            raise RuntimeError("caméra non ouverte")
+        array = self._picam2.capture_array("main")
+        image = Image.fromarray(array[:, :, :3][:, :, ::-1])  # XBGR -> RGB
+        buf = io.BytesIO()
+        image.save(buf, format="JPEG", quality=quality)
+        return buf.getvalue()
 
     def close(self) -> None:
         if self._picam2 is not None:

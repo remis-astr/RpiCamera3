@@ -1,0 +1,74 @@
+"""Preview JPEG live — boucle de capture en arrière-plan + flux MJPEG.
+
+But de cette première brique : juste assez pour tester la réactivité d'une
+UI HTML (slider de gain + image live) sur l'écran tactile local du Pi 5,
+avant d'investir dans un mode métier complet. La boucle tourne dans un
+thread (les appels picamera2 sont bloquants, pas de bénéfice à les rendre
+asyncio) ; l'endpoint HTTP ne fait que relire la dernière image produite.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import threading
+import time
+
+from fastapi import APIRouter, Request
+from starlette.responses import StreamingResponse
+
+log = logging.getLogger(__name__)
+
+router = APIRouter()
+
+PREVIEW_FPS = 10
+
+
+def start_preview_loop(app) -> None:
+    app.state.last_preview_jpeg = None
+    stop_event = threading.Event()
+    app.state.preview_stop_event = stop_event
+
+    def _loop() -> None:
+        camera = app.state.camera
+        period = 1.0 / PREVIEW_FPS
+        while not stop_event.is_set():
+            t0 = time.monotonic()
+            try:
+                app.state.last_preview_jpeg = camera.capture_preview_jpeg()
+            except Exception:
+                log.exception("Échec capture preview")
+                time.sleep(1.0)
+                continue
+            elapsed = time.monotonic() - t0
+            time.sleep(max(0.0, period - elapsed))
+
+    thread = threading.Thread(target=_loop, daemon=True, name="preview-loop")
+    thread.start()
+    app.state.preview_thread = thread
+
+
+def stop_preview_loop(app) -> None:
+    stop_event = getattr(app.state, "preview_stop_event", None)
+    if stop_event is not None:
+        stop_event.set()
+
+
+@router.get("/preview.mjpeg")
+async def preview_mjpeg(request: Request) -> StreamingResponse:
+    boundary = "frame"
+
+    async def generate():
+        period = 1.0 / PREVIEW_FPS
+        while True:
+            jpeg = request.app.state.last_preview_jpeg
+            if jpeg is not None:
+                yield (
+                    f"--{boundary}\r\n"
+                    f"Content-Type: image/jpeg\r\n"
+                    f"Content-Length: {len(jpeg)}\r\n\r\n"
+                ).encode("ascii") + jpeg + b"\r\n"
+            await asyncio.sleep(period)
+
+    return StreamingResponse(
+        generate(), media_type=f"multipart/x-mixed-replace; boundary={boundary}"
+    )
