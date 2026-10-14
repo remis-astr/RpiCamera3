@@ -1,0 +1,21 @@
+[Unit]
+Description=Rpicamera3 API (FastAPI + picamera2)
+After=network.target
+
+[Service]
+Type=simple
+User=admin
+WorkingDirectory=/home/admin/RpiCamera3
+# Le venv est créé avec --system-site-packages → picamera2 visible. Le
+# basculement vers la libcamera custom (fork will127534, IMX585/678/662 dans
+# /usr/local) est géré à l'exécution par backend/camera/libcamera_env.py
+# (sys.path + LD_LIBRARY_PATH), pas besoin de PYTHONPATH ici.
+ExecStart=/home/admin/RpiCamera3/.venv/bin/python -m backend
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=rpicamera3-api
+
+[Install]
+WantedBy=multi-user.target
