@@ -10,7 +10,7 @@ GEN_DIR   := generated
 
 .PHONY: all clean benchmark
 
-all: $(GEN_DIR)/jsk_pipeline.a $(GEN_DIR)/denoise_med3x3.a $(GEN_DIR)/guided_filter.a $(GEN_DIR)/lucky_raw.a $(GEN_DIR)/lucky_score.a $(GEN_DIR)/lucky_stack.a jsk_halide.so
+all: $(GEN_DIR)/jsk_pipeline.a $(GEN_DIR)/denoise_med3x3.a $(GEN_DIR)/guided_filter.a $(GEN_DIR)/lucky_raw.a $(GEN_DIR)/lucky_score.a $(GEN_DIR)/lucky_stack.a $(GEN_DIR)/ncc_align_hal.a jsk_halide.so
 
 # ─── Étape 1 : compiler les generator executables ─────────────────────────────
 $(BUILD_DIR)/jsk_gen: jsk_pipeline.cpp | $(BUILD_DIR)
@@ -26,6 +26,10 @@ $(BUILD_DIR)/guided_gen: guided_filter_pipeline.cpp | $(BUILD_DIR)
 	    $(LDFLAGS) -o $@
 
 $(BUILD_DIR)/score_gen: lucky_score_pipeline.cpp | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $< $(HALIDE_DIR)/lib/libHalide_GenGen.a \
+	    $(LDFLAGS) -o $@
+
+$(BUILD_DIR)/ncc_gen: ncc_align_pipeline.cpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) $< $(HALIDE_DIR)/lib/libHalide_GenGen.a \
 	    $(LDFLAGS) -o $@
 
@@ -146,6 +150,14 @@ $(GEN_DIR)/lucky_score.a: $(BUILD_DIR)/score_gen | $(GEN_DIR)
 	touch $(GEN_DIR)/lucky_score.a
 	@echo "==> 5 variantes de scoring générées"
 
+# ─── Étape 2g : générer l'alignement NCC multi-points (Lucky Stack RAW) ──────
+$(GEN_DIR)/ncc_align_hal.a: $(BUILD_DIR)/ncc_gen | $(GEN_DIR)
+	@echo "==> Génération AOT ncc_align (template matching NCC + sub-pixel)"
+	LD_LIBRARY_PATH=$(HALIDE_DIR)/lib $(BUILD_DIR)/ncc_gen \
+	    -g ncc_align -o $(GEN_DIR) -f ncc_align_hal \
+	    target=$(TARGET)
+	@echo "==> ncc_align_hal généré"
+
 # ─── Étape 2f : générer les 4 variantes de stacking (Lucky RAW + Live Stack) ──
 $(GEN_DIR)/lucky_stack.a: $(BUILD_DIR)/stack_gen | $(GEN_DIR)
 	@echo "==> Génération AOT lucky_stack_mean (moyenne N frames float32)"
@@ -176,7 +188,7 @@ $(GEN_DIR)/lucky_stack.a: $(BUILD_DIR)/stack_gen | $(GEN_DIR)
 	@echo "==> 6 variantes de stacking/calibration générées"
 
 # ─── Étape 3 : créer le .so Python-callable ──────────────────────────────────
-jsk_halide.so: $(GEN_DIR)/jsk_pipeline.a $(GEN_DIR)/denoise_med3x3.a $(GEN_DIR)/guided_filter.a $(GEN_DIR)/lucky_raw.a $(GEN_DIR)/lucky_score.a $(GEN_DIR)/lucky_stack.a jsk_wrapper.cpp
+jsk_halide.so: $(GEN_DIR)/jsk_pipeline.a $(GEN_DIR)/denoise_med3x3.a $(GEN_DIR)/guided_filter.a $(GEN_DIR)/lucky_raw.a $(GEN_DIR)/lucky_score.a $(GEN_DIR)/lucky_stack.a $(GEN_DIR)/ncc_align_hal.a jsk_wrapper.cpp
 	$(CXX) -std=c++17 -O2 -shared -fPIC \
 	    -I$(HALIDE_DIR)/include \
 	    -I$(GEN_DIR) \
@@ -201,6 +213,7 @@ jsk_halide.so: $(GEN_DIR)/jsk_pipeline.a $(GEN_DIR)/denoise_med3x3.a $(GEN_DIR)/
 	    $(GEN_DIR)/ls_stack_kappa_frame_hal.a \
 	    $(GEN_DIR)/ls_apply_calibration_hal.a \
 	    $(GEN_DIR)/ls_poly_bg_apply_hal.a \
+	    $(GEN_DIR)/ncc_align_hal.a \
 	    $(HALIDE_DIR)/lib/libHalide.a \
 	    -lpthread -ldl \
 	    -o jsk_halide.so

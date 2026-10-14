@@ -34,6 +34,7 @@
 #include "generated/ls_stack_kappa_frame_hal.h"
 #include "generated/ls_apply_calibration_hal.h"
 #include "generated/ls_poly_bg_apply_hal.h"
+#include "generated/ncc_align_hal.h"
 
 using HBuf16 = Halide::Runtime::Buffer<uint16_t, 2>;
 using HBuf8  = Halide::Runtime::Buffer<uint8_t,  3>;
@@ -494,6 +495,38 @@ int ls_poly_bg_apply(
     Halide::Runtime::Buffer<float, 2> bg2(coeffs_bg, 15, 3);
 
     return ls_poly_bg_apply_hal(frame_buf, bg2, fl1, alpha, result_buf);
+}
+
+/**
+ * Alignement multi-points NCC (Lucky Stack RAW) — voir ncc_align_pipeline.cpp.
+ *
+ * @param ref, frame   float32* (h,w) C-contiguous — référence et frame courante
+ * @param ap_x, ap_y   int32*   (n_aps,) — positions des points d'alignement
+ * @param n_aps        nombre de points d'alignement
+ * @param patch_size   taille du patch carré (ex: 20)
+ * @param search_radius rayon de recherche en pixels (ex: 16)
+ * @param w, h         dimensions de ref/frame
+ * @param out_dx, out_dy, out_quality  float32* (n_aps,) — résultats
+ * @return 0 si succès
+ */
+int ncc_align(
+    float* ref, float* frame,
+    int32_t* ap_x, int32_t* ap_y, int n_aps,
+    int patch_size, int search_radius,
+    int w, int h,
+    float* out_dx, float* out_dy, float* out_quality)
+{
+    HBufF2 ref_buf  (ref,   w, h);
+    HBufF2 frame_buf(frame, w, h);
+    Halide::Runtime::Buffer<int32_t, 1> apx_buf(ap_x, n_aps);
+    Halide::Runtime::Buffer<int32_t, 1> apy_buf(ap_y, n_aps);
+    Halide::Runtime::Buffer<float, 1> dx_buf(out_dx, n_aps);
+    Halide::Runtime::Buffer<float, 1> dy_buf(out_dy, n_aps);
+    Halide::Runtime::Buffer<float, 1> q_buf (out_quality, n_aps);
+
+    return ncc_align_hal(ref_buf, frame_buf, apx_buf, apy_buf,
+                          patch_size, search_radius, w, h,
+                          dx_buf, dy_buf, q_buf);
 }
 
 } // extern "C"
