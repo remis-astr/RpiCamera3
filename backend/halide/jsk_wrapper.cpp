@@ -35,6 +35,7 @@
 #include "generated/ls_apply_calibration_hal.h"
 #include "generated/ls_poly_bg_apply_hal.h"
 #include "generated/ncc_align_hal.h"
+#include "generated/galaxy_vessel_hal.h"
 
 using HBuf16 = Halide::Runtime::Buffer<uint16_t, 2>;
 using HBuf8  = Halide::Runtime::Buffer<uint8_t,  3>;
@@ -527,6 +528,18 @@ int ncc_align(
     return ncc_align_hal(ref_buf, frame_buf, apx_buf, apy_buf,
                           patch_size, search_radius, w, h,
                           dx_buf, dy_buf, q_buf);
+}
+
+/**
+ * Réponse Frangi vessel galactique, passe fusionnée — voir
+ * galaxy_vessel_pipeline.cpp. Lxx/Lyy/Lxy : dérivées 2ndes scale-normalisées
+ * float32 (h,w). beta, c : paramètres Frangi. response : float32 (h,w).
+ */
+int galaxy_vessel(float* Lxx, float* Lyy, float* Lxy, float beta, float c,
+                  float* response, int w, int h)
+{
+    HBufF2 lxx(Lxx, w, h), lyy(Lyy, w, h), lxy(Lxy, w, h), resp(response, w, h);
+    return galaxy_vessel_hal(lxx, lyy, lxy, beta, c, resp);
 }
 
 } // extern "C"

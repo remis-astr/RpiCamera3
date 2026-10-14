@@ -34,6 +34,10 @@ _lib.ncc_align.argtypes = [
     ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float),
 ]
 
+_lib.galaxy_vessel.restype = ctypes.c_int
+_lib.galaxy_vessel.argtypes = [_P, _P, _P, ctypes.c_float, ctypes.c_float, _P,
+                                ctypes.c_int, ctypes.c_int]
+
 _lib.lucky_raw_preprocess.restype = ctypes.c_int
 _lib.lucky_raw_preprocess.argtypes = [
     ctypes.POINTER(ctypes.c_uint16), ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float),
@@ -167,6 +171,25 @@ def jsk_denoise_median3x3(image_rgb: np.ndarray) -> np.ndarray:
         if ret != 0:
             raise RuntimeError(f"jsk_denoise_median3x3 canal {c}: {ret}")
     return cv2.merge([out_p[0], out_p[1], out_p[2]])
+
+
+def galaxy_vessel(lxx: np.ndarray, lyy: np.ndarray, lxy: np.ndarray,
+                   beta: float, c: float) -> np.ndarray:
+    """Réponse Frangi vessel fusionnée (voir galaxy_vessel_pipeline.cpp).
+    lxx/lyy/lxy : dérivées 2ndes scale-normalisées float32 (H,W). beta,
+    c : paramètres Frangi. Retourne response float32 (H,W) ∈ [0,1)."""
+    h, w = lxx.shape
+    lxxc = np.ascontiguousarray(lxx, dtype=np.float32)
+    lyyc = np.ascontiguousarray(lyy, dtype=np.float32)
+    lxyc = np.ascontiguousarray(lxy, dtype=np.float32)
+    out = np.empty((h, w), dtype=np.float32)
+    ret = _lib.galaxy_vessel(
+        lxxc.ctypes.data_as(_P), lyyc.ctypes.data_as(_P), lxyc.ctypes.data_as(_P),
+        ctypes.c_float(float(beta)), ctypes.c_float(float(c)),
+        out.ctypes.data_as(_P), w, h)
+    if ret != 0:
+        raise RuntimeError(f"galaxy_vessel erreur: {ret}")
+    return out
 
 
 def sharpness_mc(g1: np.ndarray, roi_x0: int = 0, roi_y0: int = 0,

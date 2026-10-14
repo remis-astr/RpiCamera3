@@ -28,6 +28,11 @@ Galaxy types et plages sigma par défaut :
 import cv2
 import numpy as np
 
+try:
+    from backend.halide import bindings as _HALIDE
+except Exception:
+    _HALIDE = None
+
 # ---------------------------------------------------------------------------
 # Presets
 # ---------------------------------------------------------------------------
@@ -184,58 +189,61 @@ class GalaxyEnhancer:
     # Etape 2a : Frangi structurel modifié → carte de réponse
     # ------------------------------------------------------------------
 
-    def _hessian_eigenvalues(self, L_f32: np.ndarray, sigma: float):
-        """
-        Hessienne scale-normalisée avec ksize Sobel proportionnel à sigma.
+    def _hessian_derivatives(self, L_f32: np.ndarray, sigma: float):
+        """Dérivées 2ndes scale-normalisées (Lxx, Lyy, Lxy) via blur + Sobel.
 
-        Amélioration vs version originale :
-          ksize_d = max(3, min(int(2*sigma+1)|1, 7))
-          Au lieu de toujours 3 : donne des dérivées 2ndes bien plus précises
-          aux grandes échelles (sigma > 3 px), notamment pour les halos elliptiques
-          et les bras larges.
-
-        λ1 ≤ λ2 (triées par valeur absolue croissante).
-        Structure brillante allongée : λ1 ≈ 0, λ2 << 0.
-        """
+        ksize Sobel proportionnel à sigma (3→5→7) : dérivées bien plus
+        précises aux grandes échelles qu'un ksize fixe à 3. Laissé à cv2
+        (Sobel séparable SIMD, déjà rapide) ; le calcul valeurs propres +
+        réponse vessel qui suit est, lui, fusionné en Halide."""
         blurred = self._blur(L_f32, sigma)
-        s2      = sigma * sigma
-        # ksize_d proportionnel à sigma : 3 (σ≤1) → 5 (σ≈2) → 7 (σ≥3)
-        # Limité à 7 car Sobel ksize > 7 est instable en CV_32F
+        s2 = sigma * sigma
         ksize_d = max(3, min(int(2.0 * sigma + 1.0) | 1, 7))
         Lxx = cv2.Sobel(blurred, cv2.CV_32F, 2, 0, ksize=ksize_d) * s2
         Lyy = cv2.Sobel(blurred, cv2.CV_32F, 0, 2, ksize=ksize_d) * s2
         Lxy = cv2.Sobel(blurred, cv2.CV_32F, 1, 1, ksize=ksize_d) * s2
+        return Lxx.astype(np.float32), Lyy.astype(np.float32), Lxy.astype(np.float32)
+
+    @staticmethod
+    def _robust_c(Lxx, Lyy, Lxy) -> float:
+        """c = 0.5 × percentile95(S), S = √(λ1²+λ2²), sur un sous-échantillon
+        (1 px sur 16) : le percentile est statistiquement identique mais ~16×
+        moins cher, et il faut de toute façon S hors du kernel Halide (c est
+        un scalaire global, pas fusionnable avec la passe élémentaire)."""
+        sxx, syy, sxy = Lxx[::4, ::4], Lyy[::4, ::4], Lxy[::4, ::4]
+        t = sxx + syy
+        disc = np.sqrt(np.maximum((sxx - syy) ** 2 + 4.0 * sxy * sxy, 0.0))
+        lam1 = (t - disc) * 0.5
+        lam2 = (t + disc) * 0.5
+        s = np.sqrt(lam1 ** 2 + lam2 ** 2)
+        s_pos = s[s > 0]
+        sref = float(np.percentile(s_pos, 95)) if s_pos.size else float(s.max() if s.size else 0.0)
+        return 0.5 * sref if sref > 1e-10 else 1.0
+
+    def _vessel_response_at_scale(self, Lxx, Lyy, Lxy, beta: float = 0.5) -> np.ndarray:
+        """Frangi vessel pour structures brillantes allongées — valeurs propres
+        + réponse en une passe Halide fusionnée (galaxy_vessel), repli numpy.
+
+        c (normalisation robuste, percentile95 de S) résiste aux étoiles
+        résiduelles et au noyau brillant. beta→0 : structures très allongées
+        (tranche, bras fins) ; beta→1 : répond aussi aux blobs (elliptiques)."""
+        c = self._robust_c(Lxx, Lyy, Lxy)
+        if _HALIDE is not None:
+            try:
+                return _HALIDE.galaxy_vessel(Lxx, Lyy, Lxy, beta, c)
+            except Exception:
+                pass
+        # Repli numpy (équivalent)
+        t = Lxx + Lyy
         disc = np.sqrt(np.maximum((Lxx - Lyy) ** 2 + 4.0 * Lxy * Lxy, 0.0))
-        lam1 = ((Lxx + Lyy) - disc) * 0.5
-        lam2 = ((Lxx + Lyy) + disc) * 0.5
-        return lam1, lam2
-
-    def _vessel_response_at_scale(self, lam1: np.ndarray, lam2: np.ndarray,
-                                   beta: float = 0.5) -> np.ndarray:
-        """
-        Frangi vessel pour structures brillantes allongées.
-
-        Amélioration vs version originale :
-          c basé sur le percentile 95 de S (au lieu du max) :
-          → résistant aux étoiles résiduelles et au noyau galactique brillant
-          qui biaisaient c vers le haut et écrasaient la réponse sur le reste.
-
-        beta proche de 0 : structures très allongées (tranche, bras fins)
-        beta proche de 1 : répond aussi aux blobs (elliptiques)
-        """
+        lam1 = (t - disc) * 0.5
+        lam2 = (t + disc) * 0.5
         mask = lam2 < 0
-        Rb   = np.where(mask, lam1 / (lam2 - 1e-8), 1.0)
-        S    = np.sqrt(lam1 ** 2 + lam2 ** 2)
-        # Normalisation robuste : percentile 95 résiste aux pics brillants
-        s_pos = S[S > 0]
-        Sref  = float(np.percentile(s_pos, 95)) if s_pos.size > 0 else float(S.max())
-        c     = 0.5 * Sref if Sref > 1e-10 else 1.0
-        resp  = np.where(
-            mask,
-            np.exp(-Rb ** 2 / (2.0 * beta ** 2)) *
-            (1.0 - np.exp(-S ** 2 / (2.0 * c ** 2))),
-            0.0
-        )
+        Rb = np.where(mask, lam1 / (lam2 - 1e-8), 1.0)
+        S = np.sqrt(lam1 ** 2 + lam2 ** 2)
+        resp = np.where(mask,
+                        np.exp(-Rb ** 2 / (2.0 * beta ** 2)) *
+                        (1.0 - np.exp(-S ** 2 / (2.0 * c ** 2))), 0.0)
         return resp.astype(np.float32)
 
     def _log_response_at_scale(self, L_f32: np.ndarray, sigma: float) -> np.ndarray:
@@ -297,8 +305,8 @@ class GalaxyEnhancer:
         weight_sum = 0.0
 
         for sigma in sigmas:
-            lam1, lam2 = self._hessian_eigenvalues(L_f32, sigma)
-            r_v = self._vessel_response_at_scale(lam1, lam2, beta)
+            Lxx, Lyy, Lxy = self._hessian_derivatives(L_f32, sigma)
+            r_v = self._vessel_response_at_scale(Lxx, Lyy, Lxy, beta)
             r_l = self._log_response_at_scale(L_f32, sigma)
             # Pondération croissante avec sigma :
             # les grandes échelles (halos, bras larges) sont plus importantes
