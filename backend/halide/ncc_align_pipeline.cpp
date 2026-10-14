@@ -163,14 +163,39 @@ public:
     }
 
     void schedule() {
-        // Correction d'abord, performance ensuite : compute_root partout,
-        // pas de vectorisation/parallélisation fine tant que la validation
-        // numérique contre la référence Python n'est pas passée.
-        tmpl.compute_root();
-        tstats.compute_root();
-        sstats.compute_root();
-        ncc.compute_root();
-        best.compute_root();
+        // Les APs (dimension i) sont totalement indépendants → parallélisme
+        // trivial sur les 4 cœurs du Pi 5. Le coût dominant est sstats :
+        // n_aps × (2·sr+1)² candidats × patch² MAC (profilé à ~42 ms/frame
+        // en compute_root pur sur 82 APs). On parallélise sur i et on
+        // vectorise sur ox (colonne de la fenêtre de recherche, contiguë) —
+        // 8 décalages candidats calculés par registre NEON.
+        tmpl.compute_root()
+            .parallel(i);
+        tstats.compute_root()
+              .parallel(i);
+        tstats.update(0)
+              .parallel(i);
+
+        // sstats : parallèle sur i (APs indépendants), vectorisé sur ox.
+        // rp reste innermost — tester ox innermost (rp dehors) s'est révélé
+        // plus lent : les 3 buffers du Tuple sstats sont thrashés en
+        // load-modify-store à chaque pas de rp (mesuré 56 vs 37 ms).
+        sstats.compute_root()
+              .parallel(i)
+              .vectorize(ox, 8);
+        sstats.update(0)
+              .reorder(rp.x, rp.y, ox, oy, i)
+              .parallel(i)
+              .vectorize(ox, 8);
+
+        ncc.compute_root()
+           .parallel(i)
+           .vectorize(ox, 8);
+
+        best.compute_root()
+            .parallel(i);
+        best.update(0)
+            .parallel(i);
     }
 };
 

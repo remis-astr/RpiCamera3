@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-from backend.modes.lucky_stack import ap_grid, halide_bindings as hb
+from backend.modes.lucky_stack import align, ap_grid, halide_bindings as hb
 from backend.modes.lucky_stack.bayer_planes import merge_rggb, split_rggb
 from backend.modes.lucky_stack.displacement_field import DisplacementFieldBuilder
 
@@ -82,19 +82,24 @@ class LuckyStackRawEngine:
                  buffer_size: int = 20,
                  min_ap_quality: float = 0.3,
                  bit_depth: int = 12,
-                 bl_scale: float = 16.0) -> None:
+                 bl_scale: float = 16.0,
+                 align_backend: str = "cv2") -> None:
         """`bit_depth` + `bl_scale` décrivent la source : notre capteur
         (12 bits, pré-décalé MSB ×16 par picamera2) = valeurs par défaut ;
         un SER externe non décalé = bit_depth réel du fichier + bl_scale=1.0
         (voir halide_bindings.raw_preprocess). full_scale est l'amplitude
         max des données telles qu'elles arrivent en entrée, qui sert de
-        référence au filtre de contraste des AP (ap_grid.filter_by_quality)."""
+        référence au filtre de contraste des AP (ap_grid.filter_by_quality).
+
+        `align_backend` : "cv2" (défaut, 2.5× plus rapide à qualité de stack
+        égale) ou "halide" — voir align.py."""
         self.patch_size = patch_size
         self.search_radius = search_radius
         self.buffer_size = buffer_size
         self.min_ap_quality = min_ap_quality
         self.bl_scale = bl_scale
         self.full_scale = float((2 ** bit_depth - 1) * bl_scale)
+        self._align = align.get_aligner(align_backend)
 
         self._lock = threading.Lock()
         self._heap: list[_PoolEntry] = []
@@ -169,7 +174,11 @@ class LuckyStackRawEngine:
 
         field_builder = DisplacementFieldBuilder()
 
-        r_acc = g1_acc = g2_acc = b_acc = None
+        # Accumulateur unique (h2, w2, 4) : les 4 plans Bayer empilés en
+        # canaux → un seul cv2.remap multi-canal par frame au lieu de 4 (même
+        # carte de déplacement pour tous), puis une seule accumulation
+        # pondérée vectorisée. Mesuré ~2× plus rapide que 4 remaps séparés.
+        acc = None
         total_weight = 0.0
         quality_sum = 0.0
         quality_count = 0
@@ -182,38 +191,29 @@ class LuckyStackRawEngine:
                 dy = np.zeros(n_aps, dtype=np.float32)
                 quality = np.ones(n_aps, dtype=np.float32)
             else:
-                dx, dy, quality = hb.ncc_align(ref.g1, entry.g1, ap_x, ap_y,
-                                                self.patch_size, self.search_radius)
+                dx, dy, quality = self._align(ref.g1, entry.g1, ap_x, ap_y,
+                                               self.patch_size, self.search_radius)
 
             field_builder.precompute(h2, w2, positions, quality, self.min_ap_quality)
             map_x, map_y = field_builder.build_remap(h2, w2, positions, dx, dy, quality,
                                                        self.min_ap_quality)
 
             r, g1, g2, b = split_rggb(entry.bayer_bl)
+            planes = np.stack([r, g1, g2, b], axis=-1)  # (h2, w2, 4) float32
+            warped = cv2.remap(planes, map_x, map_y, cv2.INTER_LINEAR,
+                               borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+
             weight = float(raw_score / s_max) * (0.5 + 0.5 * float(np.mean(quality)))
             weight = max(weight, 1e-6)
-
-            def warp(plane: np.ndarray) -> np.ndarray:
-                return cv2.remap(plane.astype(np.float32), map_x, map_y,
-                                  cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-
-            wr, wg1, wg2, wb = warp(r), warp(g1), warp(g2), warp(b)
-            if r_acc is None:
-                r_acc, g1_acc, g2_acc, b_acc = (np.zeros_like(wr) for _ in range(4))
-            r_acc += wr * weight
-            g1_acc += wg1 * weight
-            g2_acc += wg2 * weight
-            b_acc += wb * weight
+            if acc is None:
+                acc = np.zeros_like(warped)
+            acc += warped * weight
             total_weight += weight
             quality_sum += float(np.mean(quality))
             quality_count += 1
 
-        r_acc /= total_weight
-        g1_acc /= total_weight
-        g2_acc /= total_weight
-        b_acc /= total_weight
-
-        bayer_stack = merge_rggb(r_acc, g1_acc, g2_acc, b_acc)
+        acc /= total_weight
+        bayer_stack = merge_rggb(acc[:, :, 0], acc[:, :, 1], acc[:, :, 2], acc[:, :, 3])
         rgb = hb.debayer_f32(bayer_stack, r_gain, b_gain)
 
         elapsed_ms = (time.perf_counter() - t0) * 1000
