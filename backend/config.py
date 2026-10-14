@@ -35,12 +35,18 @@ _DEFAULTS: dict[str, Any] = {
     # Nom affiché par l'UI (titre d'onglet, logo) — seule valeur distinguant
     # deux déploiements du même code (caméra principale vs MiniCam distante).
     "ui": {"name": "Rpicamera3"},
-    # Appareil MiniCam secondaire (Pi Zero sous Minicam = Multicam + IMU). Il a
-    # sa propre UI web complète (finder/AstroHopper/GoTo) ; Rpicamera3 s'y
-    # connecte en client pour le flux finder inline (via son /guide/frame, même
-    # contrat que Rpicamera3 expose) et renvoie vers son UI. address vide =
-    # pas de MiniCam configuré. ui_url : page web du MiniCam (son AP WiFi).
-    "minicam": {"address": "", "ui_url": "http://192.168.4.1/"},
+    # Source du flux finder MiniCam, relayé inline par Rpicamera3.
+    # Deux topologies selon l'infra :
+    #  - MiniCam joignable en direct (même LAN / USB-gadget) : address = son
+    #    IP:port, frame_path = "/preview_frame.jpg".
+    #  - MiniCam = caméra de guidage derrière une M8S (cas infra M8S : la
+    #    Minicam est sur un lien USB 192.168.7.3 non routable, seule la M8S est
+    #    sur le LAN) : address = IP:port de la M8S, frame_path =
+    #    "/guide/preview.jpg" (disponible pendant une session de guidage).
+    # address vide = pas de finder MiniCam. ui_url : UI complète du MiniCam
+    # (son AP WiFi), pour le bouton d'accès.
+    "minicam": {"address": "", "frame_path": "/preview_frame.jpg",
+                "ui_url": "http://192.168.4.1/"},
 }
 
 

@@ -51,8 +51,9 @@ async def finder_frame(request: Request) -> Response:
     base = _base_url(request)
     if base is None:
         return Response(status_code=503, content=b"MiniCam non configure")
+    frame_path = request.app.state.minicam_frame_path or "/preview_frame.jpg"
     try:
-        with urllib.request.urlopen(base + "/preview_frame.jpg", timeout=_TIMEOUT) as resp:
+        with urllib.request.urlopen(base + frame_path, timeout=_TIMEOUT) as resp:
             data = resp.read()
     except Exception as exc:  # MiniCam éteint / hors réseau
         return Response(status_code=502, content=f"MiniCam injoignable: {exc}".encode())

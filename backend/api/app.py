@@ -32,6 +32,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.ui_name = cfg["ui"]["name"]
     app.state.role_mode = cfg["role"]["mode"]
     app.state.minicam_address = cfg["minicam"]["address"]
+    app.state.minicam_frame_path = cfg["minicam"].get("frame_path", "/preview_frame.jpg")
     app.state.minicam_ui_url = cfg["minicam"]["ui_url"]
     app.state.rgb_balance = (1.0, 1.0, 1.0)
     app.state.raw_clients = 0
