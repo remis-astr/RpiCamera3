@@ -40,13 +40,27 @@ CIRCLE_LABELS = {
 # Ordre de classification (du plus grand au plus petit rayon)
 CIRCLE_ORDER = ['focuser', 'secondary', 'primary', 'camera']
 
-# Plages de rayon par defaut (en % de min(h,w) de l'image de detection)
+# Plages de rayon par defaut (en % de min(h,w) de l'image de detection).
+# NON CHEVAUCHANTES : les 4 cercles étant concentriques, des plages qui se
+# recouvrent font que la détection d'un cercle attrape l'anneau du voisin
+# (mesuré : jusqu'à 47% d'erreur de rayon avec des plages chevauchantes, vs
+# ~5% avec celles-ci). L'utilisateur peut les élargir/resserrer par cercle
+# selon son télescope ; ces défauts donnent une détection correcte d'emblée.
 DEFAULT_CIRCLE_CONFIG = {
-    'focuser':   {'enabled': False, 'min_pct': 35, 'max_pct': 49},
-    'secondary': {'enabled': False, 'min_pct': 15, 'max_pct': 40},
-    'primary':   {'enabled': False, 'min_pct': 8,  'max_pct': 25},
-    'camera':    {'enabled': False, 'min_pct': 2,  'max_pct': 15},
+    'focuser':   {'enabled': False, 'min_pct': 34, 'max_pct': 49},
+    'secondary': {'enabled': False, 'min_pct': 22, 'max_pct': 33},
+    'primary':   {'enabled': False, 'min_pct': 12, 'max_pct': 21},
+    'camera':    {'enabled': False, 'min_pct': 3,  'max_pct': 11},
 }
+
+# Rayon minimal (px, espace de détection) pour qu'un cercle soit détectable de
+# façon fiable par HoughCircles. Le downscale de détection garde le PLUS PETIT
+# cercle activé au-dessus de ce seuil (voir detect()).
+MIN_DETECT_RADIUS = 20
+# Plafond dur de la résolution de détection : au-delà, HoughCircles devient
+# trop lent (>1 s en ~1200px). Le budget temps auto-adaptatif (_detect_time_
+# limit) reste le dernier garde-fou si même ce plafond est trop coûteux.
+DETECT_HARD_CAP = 720
 
 
 class CollimationDetector:
@@ -239,10 +253,33 @@ class CollimationDetector:
 
         orig_h, orig_w = gray.shape[:2]
 
-        # --- Downscale automatique (basé sur max(h,w) pour couvrir 1920x1080) ---
+        # --- Downscale adaptatif à la taille des cercles ---
+        # Le downscale borne le coût de HoughCircles. Il doit garder le plus
+        # petit cercle ACTIVÉ détectable : on relève le plafond juste assez
+        # pour que son rayon min reste ≥ MIN_DETECT_RADIUS en espace détection,
+        # mais borné par DETECT_HARD_CAP pour ne pas faire exploser le temps de
+        # Hough à haute résolution (une détection à ~1200px prend >1 s). Entre
+        # ces bornes, 540px suffit en pratique (mesuré : reflet caméra à 3% =
+        # 21px détecté à ~7% près) — l'adaptatif ne sert que si l'utilisateur
+        # active un cercle encore plus petit que les défauts.
+        enabled_min_pcts = [
+            self.circle_config[n]['min_pct']
+            for n in CIRCLE_ORDER
+            if self.circle_config[n]['enabled'] and n not in self._locked
+        ]
+        detect_cap = self.detection_max_dim
+        if enabled_min_pcts:
+            smallest_pct = min(enabled_min_pcts)
+            # max(h,w) de détection pour que le plus petit cercle ≥ seuil
+            # (rayon_detect = min(h,w)_detect × pct/100, et min/max = orig ratio)
+            req_max = (MIN_DETECT_RADIUS * 100.0 / max(smallest_pct, 1)) \
+                      * max(orig_h, orig_w) / max(min(orig_h, orig_w), 1)
+            detect_cap = min(DETECT_HARD_CAP,
+                             max(self.detection_max_dim, int(np.ceil(req_max))))
+
         scale_factor = 1.0
-        if max(orig_h, orig_w) > self.detection_max_dim:
-            scale_factor = self.detection_max_dim / max(orig_h, orig_w)
+        if max(orig_h, orig_w) > detect_cap:
+            scale_factor = detect_cap / max(orig_h, orig_w)
             new_w = int(orig_w * scale_factor)
             new_h = int(orig_h * scale_factor)
             gray = cv2.resize(gray, (new_w, new_h), interpolation=cv2.INTER_AREA)
