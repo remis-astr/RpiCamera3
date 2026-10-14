@@ -1,0 +1,211 @@
+"""Moteur Lucky Stack RAW — orchestration score + alignement + stacking.
+
+Pipeline, par frame entrante :
+  RAW u16 → BL subtract + G1 (Halide) → score netteté (Halide, pyrDown+Lap
+  masqué) → pool des meilleures frames (min-heap, taille bornée)
+
+Au moment de produire un stack :
+  référence = meilleure frame du pool
+  → grille d'AP sur G1 référence, filtrage par contraste
+  → par frame du pool : alignement NCC multi-points (Halide) sur G1
+  → champ de déplacement dense (IDW)
+  → warp sub-pixel des 4 plans couleur Bayer (pas de la mosaïque entière —
+    voir bayer_planes.py) + accumulation pondérée (poids = score frame)
+  → recomposition Bayer → débayérisation unique (Halide)
+"""
+from __future__ import annotations
+
+import heapq
+import logging
+import threading
+import time
+from dataclasses import dataclass, field
+
+import cv2
+import numpy as np
+
+from backend.modes.lucky_stack import ap_grid, halide_bindings as hb
+from backend.modes.lucky_stack.bayer_planes import merge_rggb, split_rggb
+from backend.modes.lucky_stack.displacement_field import DisplacementFieldBuilder
+
+log = logging.getLogger(__name__)
+
+
+def estimate_black_level(raw_u16: np.ndarray) -> tuple[float, float, float, float]:
+    """BL par sous-canal, percentile 5% (robuste astro) — porté de
+    _estimate_bl_auto (lucky_raw.py). Retourne (bl_r, bl_g1, bl_g2, bl_b)
+    en ADU 12-bit natif."""
+    scale = 16.0
+    max_bl_adu = 256.0 * 1.3
+    out = []
+    for sy, sx in [(0, 0), (0, 1), (1, 0), (1, 1)]:
+        sub = raw_u16[sy::2, sx::2].ravel()
+        k = max(0, int(0.05 * sub.size) - 1)
+        p5 = float(np.partition(sub, k)[k])
+        bl = max(0.0, (p5 / scale) - 1.0)
+        out.append(min(bl, max_bl_adu))
+    return tuple(out)
+
+
+@dataclass
+class StackResult:
+    rgb: np.ndarray             # float32 (H,W,3) [0,65535]
+    n_frames: int
+    n_aps: int
+    mean_quality: float
+    elapsed_ms: float
+
+
+@dataclass
+class _PoolEntry:
+    score: float
+    counter: int
+    bayer_bl: np.ndarray = field(repr=False)   # float32, BL-soustrait, espace CSI-2 x16
+    g1: np.ndarray = field(repr=False)
+
+    def __lt__(self, other: "_PoolEntry") -> bool:
+        return self.score < other.score
+
+
+class LuckyStackRawEngine:
+    def __init__(self,
+                 patch_size: int = ap_grid.PATCH_SIZE,
+                 search_radius: int = 16,
+                 buffer_size: int = 20,
+                 min_ap_quality: float = 0.3,
+                 bit_depth: int = 12) -> None:
+        self.patch_size = patch_size
+        self.search_radius = search_radius
+        self.buffer_size = buffer_size
+        self.min_ap_quality = min_ap_quality
+        self.full_scale = float((2 ** bit_depth - 1) * 16)  # espace CSI-2 x16
+
+        self._lock = threading.Lock()
+        self._heap: list[_PoolEntry] = []
+        self._counter = 0
+        self._bl: tuple[float, float, float, float] | None = None
+        self._bl_age = 0
+
+        self.tested = 0
+        self.accepted = 0
+
+    # ── Ingestion ─────────────────────────────────────────────────────────
+
+    def add_frame(self, raw_u16: np.ndarray) -> float:
+        """BL-soustrait, score, insère dans le pool si assez bon. Retourne
+        le score (même si la frame n'est pas retenue)."""
+        if self._bl is None or self._bl_age >= 30:
+            self._bl = estimate_black_level(raw_u16)
+            self._bl_age = 0
+        else:
+            self._bl_age += 1
+        bl_r, bl_g1, bl_g2, bl_b = self._bl
+
+        bayer_bl, g1 = hb.raw_preprocess(raw_u16, bl_r, bl_g1, bl_g2, bl_b)
+        score = hb.sharpness_mc(g1)
+
+        with self._lock:
+            self.tested += 1
+            entry = _PoolEntry(score, self._counter, bayer_bl, g1)
+            if len(self._heap) < self.buffer_size:
+                heapq.heappush(self._heap, entry)
+                self._counter += 1
+                self.accepted += 1
+            elif score > self._heap[0].score:
+                heapq.heapreplace(self._heap, entry)
+                self._counter += 1
+                self.accepted += 1
+        return score
+
+    @property
+    def pool_size(self) -> int:
+        with self._lock:
+            return len(self._heap)
+
+    def ready(self, min_frames: int = 5) -> bool:
+        return self.pool_size >= min(min_frames, self.buffer_size)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._heap.clear()
+            self._counter = 0
+            self.tested = self.accepted = 0
+
+    # ── Production du stack ──────────────────────────────────────────────
+
+    def build_stack(self, r_gain: float = 1.0, b_gain: float = 1.0) -> StackResult:
+        t0 = time.perf_counter()
+        with self._lock:
+            entries = list(self._heap)
+        if not entries:
+            raise RuntimeError("pool vide — appeler add_frame() avant build_stack()")
+
+        entries.sort(key=lambda e: e.score, reverse=True)
+        ref = entries[0]
+        h2, w2 = ref.g1.shape
+
+        positions = ap_grid.build_grid(w2, h2, self.patch_size)
+        positions = ap_grid.filter_by_quality(positions, ref.g1, self.full_scale,
+                                               self.patch_size)
+        ap_x = positions[:, 0].astype(np.int32)
+        ap_y = positions[:, 1].astype(np.int32)
+        n_aps = len(positions)
+
+        field_builder = DisplacementFieldBuilder()
+
+        r_acc = g1_acc = g2_acc = b_acc = None
+        total_weight = 0.0
+        quality_sum = 0.0
+        quality_count = 0
+        scores = np.array([e.score for e in entries], dtype=np.float32)
+        s_max = float(scores.max()) if scores.max() > 1e-10 else 1.0
+
+        for entry, raw_score in zip(entries, scores):
+            if entry is ref:
+                dx = np.zeros(n_aps, dtype=np.float32)
+                dy = np.zeros(n_aps, dtype=np.float32)
+                quality = np.ones(n_aps, dtype=np.float32)
+            else:
+                dx, dy, quality = hb.ncc_align(ref.g1, entry.g1, ap_x, ap_y,
+                                                self.patch_size, self.search_radius)
+
+            field_builder.precompute(h2, w2, positions, quality, self.min_ap_quality)
+            map_x, map_y = field_builder.build_remap(h2, w2, positions, dx, dy, quality,
+                                                       self.min_ap_quality)
+
+            r, g1, g2, b = split_rggb(entry.bayer_bl)
+            weight = float(raw_score / s_max) * (0.5 + 0.5 * float(np.mean(quality)))
+            weight = max(weight, 1e-6)
+
+            def warp(plane: np.ndarray) -> np.ndarray:
+                return cv2.remap(plane.astype(np.float32), map_x, map_y,
+                                  cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+
+            wr, wg1, wg2, wb = warp(r), warp(g1), warp(g2), warp(b)
+            if r_acc is None:
+                r_acc, g1_acc, g2_acc, b_acc = (np.zeros_like(wr) for _ in range(4))
+            r_acc += wr * weight
+            g1_acc += wg1 * weight
+            g2_acc += wg2 * weight
+            b_acc += wb * weight
+            total_weight += weight
+            quality_sum += float(np.mean(quality))
+            quality_count += 1
+
+        r_acc /= total_weight
+        g1_acc /= total_weight
+        g2_acc /= total_weight
+        b_acc /= total_weight
+
+        bayer_stack = merge_rggb(r_acc, g1_acc, g2_acc, b_acc)
+        rgb = hb.debayer_f32(bayer_stack, r_gain, b_gain)
+
+        elapsed_ms = (time.perf_counter() - t0) * 1000
+        log.info("[LuckyStackRaw] %d frames, %d APs, %.0fms", len(entries), n_aps, elapsed_ms)
+        return StackResult(
+            rgb=rgb,
+            n_frames=len(entries),
+            n_aps=n_aps,
+            mean_quality=quality_sum / max(quality_count, 1),
+            elapsed_ms=elapsed_ms,
+        )
