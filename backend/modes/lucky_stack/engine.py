@@ -31,19 +31,27 @@ from backend.modes.lucky_stack.displacement_field import DisplacementFieldBuilde
 log = logging.getLogger(__name__)
 
 
-def estimate_black_level(raw_u16: np.ndarray) -> tuple[float, float, float, float]:
+def estimate_black_level(raw_u16: np.ndarray, bl_scale: float = 16.0,
+                          max_bl_native: float | None = None) -> tuple[float, float, float, float]:
     """BL par sous-canal, percentile 5% (robuste astro) — porté de
     _estimate_bl_auto (lucky_raw.py). Retourne (bl_r, bl_g1, bl_g2, bl_b)
-    en ADU 12-bit natif."""
-    scale = 16.0
-    max_bl_adu = 256.0 * 1.3
+    exprimé dans l'échelle NATIVE de la source (celle attendue par
+    raw_preprocess avant multiplication par bl_scale).
+
+    `bl_scale` : facteur d'échelle entre les valeurs brutes de `raw_u16`
+    et l'ADU natif — 16.0 pour notre capteur pré-décalé MSB, 1.0 pour un
+    SER externe non décalé (voir raw_preprocess). `max_bl_native` plafonne
+    l'estimation (anti-aberration) ; défaut = 1.3× le BL nominal IMX585
+    (256 ADU) ramené à l'échelle, ou pas de plafond si bl_scale == 1."""
+    if max_bl_native is None:
+        max_bl_native = 256.0 * 1.3 if bl_scale >= 16.0 else float("inf")
     out = []
     for sy, sx in [(0, 0), (0, 1), (1, 0), (1, 1)]:
         sub = raw_u16[sy::2, sx::2].ravel()
         k = max(0, int(0.05 * sub.size) - 1)
         p5 = float(np.partition(sub, k)[k])
-        bl = max(0.0, (p5 / scale) - 1.0)
-        out.append(min(bl, max_bl_adu))
+        bl = max(0.0, (p5 / bl_scale) - 1.0)
+        out.append(min(bl, max_bl_native))
     return tuple(out)
 
 
@@ -73,12 +81,20 @@ class LuckyStackRawEngine:
                  search_radius: int = 16,
                  buffer_size: int = 20,
                  min_ap_quality: float = 0.3,
-                 bit_depth: int = 12) -> None:
+                 bit_depth: int = 12,
+                 bl_scale: float = 16.0) -> None:
+        """`bit_depth` + `bl_scale` décrivent la source : notre capteur
+        (12 bits, pré-décalé MSB ×16 par picamera2) = valeurs par défaut ;
+        un SER externe non décalé = bit_depth réel du fichier + bl_scale=1.0
+        (voir halide_bindings.raw_preprocess). full_scale est l'amplitude
+        max des données telles qu'elles arrivent en entrée, qui sert de
+        référence au filtre de contraste des AP (ap_grid.filter_by_quality)."""
         self.patch_size = patch_size
         self.search_radius = search_radius
         self.buffer_size = buffer_size
         self.min_ap_quality = min_ap_quality
-        self.full_scale = float((2 ** bit_depth - 1) * 16)  # espace CSI-2 x16
+        self.bl_scale = bl_scale
+        self.full_scale = float((2 ** bit_depth - 1) * bl_scale)
 
         self._lock = threading.Lock()
         self._heap: list[_PoolEntry] = []
@@ -95,13 +111,13 @@ class LuckyStackRawEngine:
         """BL-soustrait, score, insère dans le pool si assez bon. Retourne
         le score (même si la frame n'est pas retenue)."""
         if self._bl is None or self._bl_age >= 30:
-            self._bl = estimate_black_level(raw_u16)
+            self._bl = estimate_black_level(raw_u16, self.bl_scale)
             self._bl_age = 0
         else:
             self._bl_age += 1
         bl_r, bl_g1, bl_g2, bl_b = self._bl
 
-        bayer_bl, g1 = hb.raw_preprocess(raw_u16, bl_r, bl_g1, bl_g2, bl_b)
+        bayer_bl, g1 = hb.raw_preprocess(raw_u16, bl_r, bl_g1, bl_g2, bl_b, self.bl_scale)
         score = hb.sharpness_mc(g1)
 
         with self._lock:

@@ -95,21 +95,35 @@ def ncc_align(ref: np.ndarray, frame: np.ndarray, ap_x: np.ndarray, ap_y: np.nda
 
 
 def raw_preprocess(raw_u16: np.ndarray, bl_r: float, bl_g1: float,
-                    bl_g2: float, bl_b: float) -> tuple[np.ndarray, np.ndarray]:
+                    bl_g2: float, bl_b: float, bl_scale: float = 16.0) -> tuple[np.ndarray, np.ndarray]:
     """Soustraction BL per-canal + extraction G1 demi-résolution, fusionné
-    en une passe Halide (voir lucky_raw_pipeline.cpp). bl_* en ADU 12-bit
-    natif, converti en interne vers l'espace CSI-2 ×16."""
+    en une passe Halide (voir lucky_raw_pipeline.cpp).
+
+    Le tableau `raw_u16` n'est JAMAIS retouché ici — il reste dans
+    l'échelle native de sa source, quelle qu'elle soit. Seul `bl_scale`
+    convertit bl_r/g1/g2/b (donnés en ADU natif de la source) vers cette
+    échelle :
+    - 16.0 (défaut) : convention de notre capteur/picamera2 — les valeurs
+      de `raw_u16` arrivent déjà pré-décalées MSB sur 16 bits (12-bit natif
+      × 2^(16-12) = ×16), établie et validée par tout le reste du projet.
+      NE PAS dériver ce facteur d'un "bit_depth" générique : cette
+      pré-décalage est une propriété de la CAPTURE (picamera2 unpacked),
+      pas de la profondeur ADC seule — un SER externe peut annoncer le
+      même bit_depth sans être pré-décalé (voir ci-dessous).
+    - 1.0 : source déjà en ADU natif, non pré-décalée (cas général d'un
+      SER externe — ex. ZWO ASI224MC 8-bit, valeurs 0-255 directement).
+      bl_r/g1/g2/b doivent alors être déjà dans cette échelle native.
+    """
     h, w = raw_u16.shape
     raw_c = np.ascontiguousarray(raw_u16, dtype=np.uint16)
     bayer_out = np.empty((h, w), dtype=np.float32)
     g1_out = np.empty((h // 2, w // 2), dtype=np.float32)
-    scale = 16.0
     ret = _lib.lucky_raw_preprocess(
         raw_c.ctypes.data_as(ctypes.POINTER(ctypes.c_uint16)),
         bayer_out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
         g1_out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
         w, h,
-        bl_r * scale, bl_g1 * scale, bl_g2 * scale, bl_b * scale,
+        bl_r * bl_scale, bl_g1 * bl_scale, bl_g2 * bl_scale, bl_b * bl_scale,
     )
     if ret != 0:
         raise RuntimeError(f"lucky_raw_preprocess erreur: {ret}")
