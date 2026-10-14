@@ -1,0 +1,74 @@
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import AsyncGenerator
+
+from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.requests import Request
+
+from backend.camera.controller import CameraController
+from backend.config import load_config
+from backend.api.routes_control import router as control_router
+from backend.api.routes_guide import router as guide_router
+from backend.api.routes_health import router as health_router
+from backend.api.routes_raw_stream import router as raw_router
+from backend.api.routes_static import router as static_router
+
+log = logging.getLogger(__name__)
+
+WEB_DIR = Path(__file__).resolve().parent.parent.parent / "web"
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+    cfg = load_config()
+    app.state.ui_name = cfg["ui"]["name"]
+    app.state.role_mode = cfg["role"]["mode"]
+    app.state.rgb_balance = (1.0, 1.0, 1.0)
+    app.state.raw_clients = 0
+    app.state.guide_hold_until = 0.0
+
+    camera = CameraController(cfg["camera"]["sensor"], cfg["camera"]["raw_mode"])
+    app.state.camera = camera
+    app.state.camera_error = None
+    try:
+        camera.open()
+    except Exception as exc:
+        # Un échec caméra ne doit jamais empêcher l'API de démarrer : l'UI
+        # (sélecteur de capteur, diagnostic) doit rester joignable pour
+        # permettre de corriger la situation à distance.
+        log.exception("Caméra indisponible au démarrage")
+        app.state.camera_error = str(exc)
+
+    yield
+
+    camera.close()
+
+
+class COOPCOEPMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        response = await call_next(request)
+        response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+        response.headers["Cross-Origin-Embedder-Policy"] = "require-corp"
+        if request.url.path == "/" or request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(title="rpicamera3", version="0.1.0", lifespan=lifespan)
+    app.add_middleware(COOPCOEPMiddleware)
+    app.include_router(static_router)
+    app.include_router(health_router)
+    app.include_router(control_router)
+    app.include_router(guide_router)
+    app.include_router(raw_router)
+    app.mount("/static", StaticFiles(directory=str(WEB_DIR / "static")), name="static")
+    return app
+
+
+app = create_app()

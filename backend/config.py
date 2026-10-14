@@ -1,0 +1,62 @@
+"""Configuration persistante de Rpicamera3.
+
+Même partition config/état que Multicam : un fichier TOML pour les réglages
+de déploiement (capteur, réseau, rôle), un fichier JSON pour l'état mutable
+en cours de session (dernier mode utilisé, réglages fins par mode...).
+"""
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+from typing import Any
+
+try:
+    import tomllib
+except ImportError:  # pragma: no cover - Python < 3.11
+    import tomli as tomllib  # type: ignore[no-redef]
+
+log = logging.getLogger(__name__)
+
+CONFIG_PATH = Path("/etc/rpicamera3/config.toml")
+STATE_PATH = Path("/var/lib/rpicamera3/state.json")
+
+_DEFAULTS: dict[str, Any] = {
+    "camera": {"sensor": "imx585", "default_gain": 1.0, "default_exposure_ms": 100.0, "raw_mode": "native"},
+    "network": {"usb_ip": "192.168.7.3", "usb_prefix": 24},
+    "api": {"host": "0.0.0.0", "port": 8000, "ws_deflate": False},
+    # Rôle de cette instance dans l'infra M8S : "standalone" (page HTML locale
+    # + distant), ou "m8s-guide" (en plus, répond au contrat /guide/frame et
+    # /ws/control attendu par m8s-ctrl à la place de Multicam).
+    "role": {"mode": "standalone"},
+    # Nom affiché par l'UI (titre d'onglet, logo) — seule valeur distinguant
+    # deux déploiements du même code (caméra principale vs MiniCam distante).
+    "ui": {"name": "Rpicamera3"},
+}
+
+
+def load_config() -> dict[str, Any]:
+    cfg = {section: dict(values) for section, values in _DEFAULTS.items()}
+    if CONFIG_PATH.exists():
+        with open(CONFIG_PATH, "rb") as f:
+            overrides = tomllib.load(f)
+        for section, values in overrides.items():
+            cfg.setdefault(section, {})
+            cfg[section].update(values)
+    return cfg
+
+
+def read_state() -> dict[str, Any]:
+    if STATE_PATH.exists():
+        try:
+            return json.loads(STATE_PATH.read_text())
+        except Exception:
+            log.warning("État illisible (%s), redémarrage à vide", STATE_PATH)
+    return {}
+
+
+def write_state(data: dict[str, Any]) -> None:
+    STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = STATE_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data))
+    tmp.replace(STATE_PATH)

@@ -1,0 +1,24 @@
+:root {
+  color-scheme: dark light;
+  font-family: system-ui, sans-serif;
+}
+body {
+  margin: 0;
+  background: #111;
+  color: #eee;
+}
+header {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.75rem 1rem;
+  background: #1a1a1a;
+}
+nav a {
+  color: #9cf;
+  text-decoration: none;
+  margin-right: 1rem;
+}
+main {
+  padding: 1rem;
+}
