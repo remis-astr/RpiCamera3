@@ -24,6 +24,7 @@ function showView(view, mode) {
   if (view === "gallery") loadGallery();
   if (view === "lucky") loadSerFiles("lk-serfile");
   if (view === "live") loadSerFiles("ls-serfile");
+  if (view === "jsk") loadSerFiles("jsk-serfile");
 }
 
 document.querySelectorAll(".tab").forEach((tab) => {
@@ -223,6 +224,48 @@ async function liveRefresh() {
   } catch (e) {}
 }
 setInterval(liveRefresh, 2000);
+
+// ── JSK Live (mode de traitement, fonctionnel) ──────────────────────────
+[["jsk-sc","jsk-sc-v"],["jsk-bc","jsk-bc-v"],["jsk-ds","jsk-ds-v"]].forEach(([s,v]) =>
+  $(s).addEventListener("input", (e) => $(v).textContent = e.target.value));
+function jskParams() {
+  return {
+    stack_count: parseInt($("jsk-sc").value),
+    hdr_method: parseInt($("jsk-hdr").value),
+    hdr_bits_clip: parseInt($("jsk-bc").value),
+    denoise_type: parseInt($("jsk-dn").value),
+    denoise_strength: parseInt($("jsk-ds").value),
+  };
+}
+async function jskPost(path, body) {
+  const r = await api("/api/jsk/" + path, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}),
+  });
+  $("jsk-status").textContent = r.error ? "⚠ " + r.error : JSON.stringify(r);
+  return r;
+}
+$("jsk-live").addEventListener("click", () => jskPost("live", jskParams()));
+$("jsk-stop").addEventListener("click", () => jskPost("stop"));
+// Réglages à chaud pendant le live (sans redémarrer)
+["jsk-hdr","jsk-dn","jsk-sc","jsk-bc","jsk-ds"].forEach((id) =>
+  $(id).addEventListener("change", () => jskPost("config", jskParams())));
+$("jsk-replay").addEventListener("click", () => {
+  const rel = $("jsk-serfile").value;
+  if (!rel) { $("jsk-status").textContent = "Choisir un SER"; return; }
+  jskPost("replay", { rel, ...jskParams() });
+});
+async function jskRefresh() {
+  if (!$("view-jsk").classList.contains("active")) return;
+  try {
+    const s = await api("/api/jsk/status");
+    const p = s.progress || {};
+    const rec = s.active ? "⏺ " : "";
+    $("jsk-status").textContent = `${rec}${s.mode || "arrêté"} — ${p.frames || 0}` +
+      (p.total ? "/" + p.total : "") + ` frames, ${p.written || 0} écrites` + (s.out ? ` → ${s.out}` : "");
+    if (p.frames > 0) $("jsk-image").src = "/api/jsk/image.jpg?t=" + Date.now();
+  } catch (e) {}
+}
+setInterval(jskRefresh, 1500);
 
 // ── MiniCam : finder inline + lien ──────────────────────────────────────
 let minicamTimer = null;

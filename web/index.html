@@ -15,7 +15,7 @@
     <button class="tab" data-view="minicam" hidden id="tab-minicam">MiniCam</button>
     <button class="tab mode-tab" data-view="lucky">Lucky</button>
     <button class="tab mode-tab" data-view="live">Live</button>
-    <button class="tab mode-tab" data-view="modes" data-mode="jsk">JSK</button>
+    <button class="tab mode-tab" data-view="jsk">JSK</button>
     <button class="tab mode-tab" data-view="modes" data-mode="galaxy">Galaxy</button>
     <button class="tab mode-tab" data-view="modes" data-mode="collim">Collim</button>
   </nav>
@@ -144,6 +144,48 @@
         <button class="btn" id="ls-replay">▶ Rejouer</button>
       </fieldset>
       <p id="ls-status"></p>
+    </aside>
+  </section>
+
+  <!-- Vue JSK Live (fonctionnelle) -->
+  <section class="view" id="view-jsk">
+    <div class="preview-col">
+      <div id="jsk-wrap"><img id="jsk-image" alt="JSK Live"></div>
+    </div>
+    <aside class="controls">
+      <div class="ctrl">
+        <label>Empilement <span id="jsk-sc-v">1</span> frames (11=∞)</label>
+        <input type="range" id="jsk-sc" min="1" max="11" step="1" value="1">
+      </div>
+      <div class="ctrl">
+        <label>HDR</label>
+        <select id="jsk-hdr">
+          <option value="1">Médiane</option><option value="2">Moyenne</option>
+          <option value="3">Mertens</option><option value="0">OFF</option>
+        </select>
+        <label style="margin-top:.4rem">Bits clippés <span id="jsk-bc-v">2</span></label>
+        <input type="range" id="jsk-bc" min="0" max="3" step="1" value="2">
+      </div>
+      <div class="ctrl">
+        <label>Débruitage</label>
+        <select id="jsk-dn">
+          <option value="0">OFF</option><option value="4">Guided (Halide)</option>
+          <option value="3">Médiane</option><option value="1">Bilatéral</option>
+          <option value="2">Gaussien</option>
+        </select>
+        <label style="margin-top:.4rem">Force <span id="jsk-ds-v">5</span></label>
+        <input type="range" id="jsk-ds" min="1" max="10" step="1" value="5">
+      </div>
+      <div class="actions">
+        <button class="btn" id="jsk-live">⏺ Enregistrer live</button>
+        <button class="btn stop" id="jsk-stop">■ Stop</button>
+      </div>
+      <fieldset class="rec">
+        <legend>Rendu d'un SER → MP4 traité</legend>
+        <select id="jsk-serfile"><option value="">— choisir un SER —</option></select>
+        <button class="btn" id="jsk-replay">⏺ Rendre</button>
+      </fieldset>
+      <p id="jsk-status"></p>
     </aside>
   </section>
 
