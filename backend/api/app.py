@@ -19,6 +19,7 @@ from backend.api.routes_guide import router as guide_router
 from backend.api.routes_gallery import router as gallery_router
 from backend.api.routes_health import router as health_router
 from backend.api.routes_minicam import router as minicam_router
+from backend.api.routes_recording import router as recording_router
 from backend.api.routes_preview import router as preview_router, start_preview_loop, stop_preview_loop
 from backend.api.routes_raw_stream import router as raw_router
 from backend.api.routes_static import router as static_router
@@ -82,6 +83,7 @@ def create_app() -> FastAPI:
     app.include_router(preview_router)
     app.include_router(minicam_router)
     app.include_router(gallery_router)
+    app.include_router(recording_router)
     app.include_router(raw_router)
     app.mount("/static", StaticFiles(directory=str(WEB_DIR / "static")), name="static")
     return app
