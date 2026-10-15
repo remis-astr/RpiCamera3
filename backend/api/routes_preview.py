@@ -27,11 +27,20 @@ def start_preview_loop(app) -> None:
     app.state.last_preview_jpeg = None
     stop_event = threading.Event()
     app.state.preview_stop_event = stop_event
+    # Mise en pause : un mode qui consomme la caméra en continu (Lucky live,
+    # enregistrement vidéo) met la preview en pause pour ne pas se disputer le
+    # capteur avec elle (deux captures concurrentes sur un seul picamera2 se
+    # sérialisent et s'effondrent en cadence — mesuré ~1 fps au lieu de 10).
+    pause_event = threading.Event()
+    app.state.preview_pause_event = pause_event
 
     def _loop() -> None:
         camera = app.state.camera
         period = 1.0 / PREVIEW_FPS
         while not stop_event.is_set():
+            if pause_event.is_set():
+                time.sleep(0.2)
+                continue
             t0 = time.monotonic()
             try:
                 app.state.last_preview_jpeg = camera.capture_preview_jpeg()
@@ -45,6 +54,18 @@ def start_preview_loop(app) -> None:
     thread = threading.Thread(target=_loop, daemon=True, name="preview-loop")
     thread.start()
     app.state.preview_thread = thread
+
+
+def pause_preview(app) -> None:
+    ev = getattr(app.state, "preview_pause_event", None)
+    if ev is not None:
+        ev.set()
+
+
+def resume_preview(app) -> None:
+    ev = getattr(app.state, "preview_pause_event", None)
+    if ev is not None:
+        ev.clear()
 
 
 def stop_preview_loop(app) -> None:

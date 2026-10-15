@@ -1,0 +1,92 @@
+"""Routes du mode Lucky Stack — pilotage live/rejeu + affichage du stack."""
+from __future__ import annotations
+
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel, Field
+
+from backend.api.routes_preview import pause_preview, resume_preview
+from backend.modes.lucky_stack.controller import LuckyStackController
+
+router = APIRouter(prefix="/api/lucky")
+
+
+def _controller(request: Request) -> LuckyStackController:
+    ctrl = getattr(request.app.state, "lucky", None)
+    if ctrl is None:
+        ctrl = LuckyStackController(request.app.state.storage)
+        request.app.state.lucky = ctrl
+    return ctrl
+
+
+class StartLiveBody(BaseModel):
+    buffer_size: int = Field(50, ge=5, le=500)
+    search_radius: int = Field(16, ge=4, le=64)
+    restack_interval_s: float = Field(5.0, gt=0)
+    record_ser: bool = False               # enregistre aussi la session en SER
+
+
+class ReplayBody(BaseModel):
+    rel: str                                 # chemin relatif (galerie) du SER
+    bl_scale: float = 1.0                    # 1.0 = SER externe non décalé ; 16.0 = capteur
+    buffer_size: int = Field(50, ge=5, le=500)
+    search_radius: int = Field(16, ge=4, le=64)
+
+
+@router.post("/live")
+async def start_live(body: StartLiveBody, request: Request) -> JSONResponse:
+    ctrl = _controller(request)
+    if ctrl.mode:
+        return JSONResponse({"error": "déjà actif"}, status_code=409)
+    ctrl._engine_kwargs.update(buffer_size=body.buffer_size, search_radius=body.search_radius)
+    from backend.modes.lucky_stack.engine import LuckyStackRawEngine
+    ctrl.engine = LuckyStackRawEngine(**ctrl._engine_kwargs)
+    pause_preview(request.app)   # libère la caméra pour la capture Lucky continue
+    ctrl.start_live(request.app.state.camera, body.restack_interval_s, body.record_ser)
+    return JSONResponse({"started": "live", "record_ser": body.record_ser})
+
+
+@router.post("/replay")
+async def start_replay(body: ReplayBody, request: Request) -> JSONResponse:
+    ctrl = _controller(request)
+    if ctrl.mode:
+        return JSONResponse({"error": "déjà actif"}, status_code=409)
+    path = request.app.state.storage.resolve(body.rel)
+    if path is None or path.suffix.lower() != ".ser":
+        return JSONResponse({"error": "fichier SER introuvable"}, status_code=404)
+    ctrl._engine_kwargs.update(buffer_size=body.buffer_size, search_radius=body.search_radius)
+    from backend.modes.lucky_stack.engine import LuckyStackRawEngine
+    ctrl.engine = LuckyStackRawEngine(**ctrl._engine_kwargs)
+    ctrl.start_replay(str(path), bl_scale=body.bl_scale)
+    return JSONResponse({"started": "replay", "file": path.name})
+
+
+@router.post("/stop")
+async def stop(request: Request) -> JSONResponse:
+    ctrl = _controller(request)
+    ctrl.stop()
+    resume_preview(request.app)   # rend la caméra à la preview
+    return JSONResponse({"stopped": True})
+
+
+@router.post("/save")
+async def save(request: Request) -> JSONResponse:
+    ctrl = _controller(request)
+    try:
+        return JSONResponse({"saved": ctrl.save()})
+    except RuntimeError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+@router.get("/status")
+async def status(request: Request) -> JSONResponse:
+    return JSONResponse(_controller(request).status())
+
+
+@router.get("/stack.jpg")
+async def stack_jpg(request: Request) -> Response:
+    """Dernier stack étiré pour affichage (JPEG)."""
+    jpeg = _controller(request).last_jpeg
+    if jpeg is None:
+        return Response(status_code=404)
+    return Response(content=jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
