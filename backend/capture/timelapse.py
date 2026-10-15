@@ -24,7 +24,9 @@ from backend.capture.fits_writer import fits_black_level, write_fits
 
 log = logging.getLogger(__name__)
 
-TIMELAPSE_DIR = Path.home() / "timelapse"
+# Défaut autonome (usage hors app). Les routes passent le dossier du Storage
+# centralisé (backend/storage.py : <base>/timelapse/).
+TIMELAPSE_DIR = Path.home() / "rpicamera3" / "timelapse"
 
 
 @dataclass

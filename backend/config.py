@@ -28,6 +28,10 @@ _DEFAULTS: dict[str, Any] = {
     "camera": {"sensor": "imx585", "default_gain": 1.0, "default_exposure_ms": 100.0, "raw_mode": "1080p_bin"},
     "network": {"usb_ip": "192.168.7.3", "usb_prefix": 24},
     "api": {"host": "0.0.0.0", "port": 8000, "ws_deflate": False},
+    # Racine du stockage local (photos/vidéos/stacks/sessions). Sur le Pi 5,
+    # ~ est déjà sur NVMe → débit RAW12 OK. Voir backend/storage.py pour
+    # l'arborescence. Chemin absolu pour pointer un autre disque si besoin.
+    "storage": {"base": str(Path.home() / "rpicamera3")},
     # Rôle de cette instance dans l'infra M8S : "standalone" (page HTML locale
     # + distant), ou "m8s-guide" (en plus, répond au contrat /guide/frame et
     # /ws/control attendu par m8s-ctrl à la place de Multicam).

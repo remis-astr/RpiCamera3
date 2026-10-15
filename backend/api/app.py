@@ -12,9 +12,11 @@ from starlette.requests import Request
 
 from backend.camera.controller import CameraController
 from backend.config import load_config
+from backend.storage import Storage
 from backend.api.routes_capture import router as capture_router
 from backend.api.routes_control import router as control_router
 from backend.api.routes_guide import router as guide_router
+from backend.api.routes_gallery import router as gallery_router
 from backend.api.routes_health import router as health_router
 from backend.api.routes_minicam import router as minicam_router
 from backend.api.routes_preview import router as preview_router, start_preview_loop, stop_preview_loop
@@ -31,6 +33,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     cfg = load_config()
     app.state.ui_name = cfg["ui"]["name"]
     app.state.role_mode = cfg["role"]["mode"]
+    app.state.storage = Storage(cfg["storage"]["base"])
     app.state.minicam_address = cfg["minicam"]["address"]
     app.state.minicam_frame_path = cfg["minicam"].get("frame_path", "/preview_frame.jpg")
     app.state.minicam_ui_url = cfg["minicam"]["ui_url"]
@@ -78,6 +81,7 @@ def create_app() -> FastAPI:
     app.include_router(guide_router)
     app.include_router(preview_router)
     app.include_router(minicam_router)
+    app.include_router(gallery_router)
     app.include_router(raw_router)
     app.mount("/static", StaticFiles(directory=str(WEB_DIR / "static")), name="static")
     return app
