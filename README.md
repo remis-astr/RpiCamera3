@@ -105,34 +105,48 @@ même (`camera_error` renvoyé par `/api/health`) — l'UI reste joignable.
 
 ## État des modes
 
-Les 6 moteurs de calcul sont faits et validés (sur données réelles ou
-synthétiques selon disponibilité) :
+Moteur = pipeline de calcul validé. UI = relié de bout en bout (contrôleur →
+routes → page web dédiée pilotable).
 
-| Mode | État | Validation |
-|---|---|---|
-| Lucky Stack RAW | ✅ moteur complet | Jupiter réel : NCC > FFT (netteté + visuel), 1.1s/stack |
-| Live Stack | ✅ moteur complet | champ d'étoiles synthétique : 40 étoiles nettes vs 313 floues |
-| JSK Live | ✅ moteur complet | RAW12 réel : chemins Halide 32-61ms, ≈ numpy |
-| Galaxy | ✅ moteur complet | synthétique : 9.4s→1.07s (8.8×), sortie identique |
-| Collimation | ✅ moteur complet | round-trip d'échelle vérifié multi-résolution, <1ms |
-| MiniCam | intégration + polar align core | relais testé vs M8S réel ; polar align exact |
+| Mode | Moteur | UI bout-en-bout | Validation |
+|---|---|---|---|
+| Lucky Stack RAW | ✅ | ✅ | Jupiter réel via l'UI : rejeu SER 3749 frames → vraie image de Jupiter |
+| Live Stack | ✅ | ✅ | SER étoiles synthétique via l'UI : frames empilées, 0 rejet |
+| JSK Live | ✅ | ⏳ à brancher | RAW12 réel : chemins Halide 32-61ms, ≈ numpy |
+| Galaxy | ✅ | ⏳ à brancher | synthétique : 9.4s→1.07s (8.8×), sortie identique |
+| Collimation | ✅ | ⏳ à brancher | round-trip d'échelle vérifié multi-résolution, <1ms |
+| MiniCam | intégration + polar align core | relais ✅ | relais testé vs M8S réel ; polar align exact |
+
+Patron de branchement (Lucky/Live) : `modes/<mode>/controller.py` (live +
+rejeu fichier, pause preview pendant la capture) → `api/routes_<mode>.py`
+(start/stop/save/status/stack.jpg) → onglet + page dans `web/`. JSK, Galaxy,
+Collimation suivront à l'identique.
+
+## Infrastructure faite
+
+- **Acquisition de base** : Photo (PNG+FITS), Vidéo (RAW12→SER avec
+  justification 12-bit correcte, H.264/MJPEG), Timelapse, AllSky (auto-gain)
+  — toutes faites, testées sur IMX585 réel, branchées à des routes + UI.
+- **SER** : lecture/écriture complète (mono/Bayer/RGB, round-trip RAW12
+  vérifié) — alimente le rejeu Lucky/Live.
+- **Stockage local centralisé** (`backend/storage.py`) : arborescence datée
+  sur NVMe + API galerie (liste/téléchargement/disque, sécurité anti-évasion).
+- **UI web** : shell responsive (tactile 1024×600 + mobile/distant), onglets,
+  preview, contrôles au dixième, capture, galerie, mode nuit, MiniCam.
 
 ## Pas encore fait
 
-- **Interface web par mode** : seul le socle (preview + gain + panneau
-  MiniCam) existe. Chaque moteur tourne en calcul pur, pas encore relié à
-  une page web dédiée ni aux routes API de son mode. C'est le gros morceau
-  restant : construire l'UI web (une page par mode) qui pilote ces moteurs.
-- **Vidéo, Timelapse, AllSky** : scaffoldés mais vides (`backend/capture/`).
-  Photo (PNG+FITS) et SER (lecture/écriture) faits et testés.
-- **Polar Align** : cœur de calcul porté et validé ; manque l'UI web (l'ancienne
-  était Pygame) et l'intégration plate-solving ASTAP qui fournit les captures.
+- **UI des 3 modes restants** (JSK, Galaxy, Collimation) : moteurs prêts, à
+  brancher sur le patron Lucky/Live.
+- **Polar Align** : cœur validé ; manque l'UI web (ancienne en Pygame) et le
+  plate-solving ASTAP qui fournit les captures.
+- **Stretch avancé** : l'affichage des stacks utilise un étirement percentile+
+  gamma simple ; le GHS/asinh (stretch.py de Rpicamera2) reste à porter comme
+  étage partagé `backend/processing/`.
 - **Déploiement** : overlay AP/systemd/DHCP écrit (`deploy/`) mais pas appliqué
-  ni testé sur le Pi de terrain. L'overlay réseau complet de Multicam
-  (bascule auto AP/client, USB-gadget, relais nftables M8S) reste à reprendre
-  si besoin.
-- **Kiosk plein écran** (`start_rpicamera3.sh`) : écrit, pas validé
-  visuellement (env de dev multi-écran) — à valider sur le terrain.
+  ni testé sur le Pi de terrain. Overlay réseau complet de Multicam (bascule
+  auto AP/client, USB-gadget, relais nftables M8S) à reprendre si besoin.
+- **Kiosk plein écran** : à valider sur le terrain.
 - **Évaluation noyau/OS** (débit RAW12, driver IMX585, latence guidage) —
   en attente, non bloquante.
 
