@@ -14,7 +14,7 @@
     <button class="tab" data-view="gallery">Galerie</button>
     <button class="tab" data-view="minicam" hidden id="tab-minicam">MiniCam</button>
     <button class="tab mode-tab" data-view="lucky">Lucky</button>
-    <button class="tab mode-tab" data-view="modes" data-mode="live">Live</button>
+    <button class="tab mode-tab" data-view="live">Live</button>
     <button class="tab mode-tab" data-view="modes" data-mode="jsk">JSK</button>
     <button class="tab mode-tab" data-view="modes" data-mode="galaxy">Galaxy</button>
     <button class="tab mode-tab" data-view="modes" data-mode="collim">Collim</button>
@@ -105,6 +105,45 @@
         <button class="btn" id="lk-replay">▶ Rejouer</button>
       </fieldset>
       <p id="lk-status"></p>
+    </aside>
+  </section>
+
+  <!-- Vue Live Stack (fonctionnelle) -->
+  <section class="view" id="view-live">
+    <div class="preview-col">
+      <div id="livestk-wrap"><img id="livestk-stack" alt="stack Live"></div>
+    </div>
+    <aside class="controls">
+      <div class="ctrl">
+        <label>Alignement</label>
+        <select id="ls-align">
+          <option value="rotation">Rotation (recommandé)</option>
+          <option value="translation">Translation</option>
+          <option value="affine">Affine</option>
+        </select>
+      </div>
+      <div class="ctrl">
+        <label>Empilement</label>
+        <select id="ls-stack">
+          <option value="mean">Moyenne</option>
+          <option value="kappa_sigma">Kappa-sigma</option>
+        </select>
+      </div>
+      <div class="ctrl">
+        <label>Étoiles min <span id="ls-stars-v">10</span></label>
+        <input type="range" id="ls-stars" min="3" max="50" step="1" value="10">
+      </div>
+      <div class="actions">
+        <button class="btn" id="ls-live">▶ Live</button>
+        <button class="btn stop" id="ls-stop">■ Stop</button>
+        <button class="btn" id="ls-save">💾 Sauver</button>
+      </div>
+      <fieldset class="rec">
+        <legend>Rejeu (SER couleur ou dossier FITS)</legend>
+        <select id="ls-serfile"><option value="">— choisir —</option></select>
+        <button class="btn" id="ls-replay">▶ Rejouer</button>
+      </fieldset>
+      <p id="ls-status"></p>
     </aside>
   </section>
 

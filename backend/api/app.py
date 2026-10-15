@@ -18,6 +18,7 @@ from backend.api.routes_control import router as control_router
 from backend.api.routes_guide import router as guide_router
 from backend.api.routes_gallery import router as gallery_router
 from backend.api.routes_health import router as health_router
+from backend.api.routes_live import router as live_router
 from backend.api.routes_lucky import router as lucky_router
 from backend.api.routes_minicam import router as minicam_router
 from backend.api.routes_recording import router as recording_router
@@ -86,6 +87,7 @@ def create_app() -> FastAPI:
     app.include_router(gallery_router)
     app.include_router(recording_router)
     app.include_router(lucky_router)
+    app.include_router(live_router)
     app.include_router(raw_router)
     app.mount("/static", StaticFiles(directory=str(WEB_DIR / "static")), name="static")
     return app

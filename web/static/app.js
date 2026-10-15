@@ -22,7 +22,8 @@ function showView(view, mode) {
     $("mode-note").textContent = note;
   }
   if (view === "gallery") loadGallery();
-  if (view === "lucky") loadSerFiles();
+  if (view === "lucky") loadSerFiles("lk-serfile");
+  if (view === "live") loadSerFiles("ls-serfile");
 }
 
 document.querySelectorAll(".tab").forEach((tab) => {
@@ -172,12 +173,12 @@ async function luckyRefresh() {
 setInterval(luckyRefresh, 2000);
 
 // Peupler la liste des SER quand on ouvre l'onglet Lucky
-async function loadSerFiles() {
+async function loadSerFiles(selId) {
   try {
     const d = await api("/api/gallery/list/videos");
-    const sel = $("lk-serfile");
+    const sel = $(selId);
     const cur = sel.value;
-    sel.innerHTML = '<option value="">— choisir un SER —</option>';
+    sel.innerHTML = '<option value="">— choisir —</option>';
     for (const it of d.items.filter((i) => i.type === "ser")) {
       const o = document.createElement("option");
       o.value = it.rel; o.textContent = `${it.name} (${it.size_mb} Mo)`;
@@ -186,6 +187,42 @@ async function loadSerFiles() {
     sel.value = cur;
   } catch (e) {}
 }
+
+// ── Live Stack (mode de traitement, fonctionnel) ────────────────────────
+$("ls-stars").addEventListener("input", (e) => $("ls-stars-v").textContent = e.target.value);
+function liveParams() {
+  return {
+    alignment_mode: $("ls-align").value,
+    stacking_method: $("ls-stack").value,
+    min_stars: parseInt($("ls-stars").value),
+  };
+}
+async function livePost(path, body) {
+  const r = await api("/api/live/" + path, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}),
+  });
+  $("ls-status").textContent = r.error ? "⚠ " + r.error : JSON.stringify(r);
+  return r;
+}
+$("ls-live").addEventListener("click", () => livePost("live", liveParams()));
+$("ls-stop").addEventListener("click", () => livePost("stop"));
+$("ls-save").addEventListener("click", () => livePost("save"));
+$("ls-replay").addEventListener("click", () => {
+  const rel = $("ls-serfile").value;
+  if (!rel) { $("ls-status").textContent = "Choisir une source"; return; }
+  livePost("replay", { rel, bl_scale: 1.0, ...liveParams() });
+});
+async function liveRefresh() {
+  if (!$("view-live").classList.contains("active")) return;
+  try {
+    const s = await api("/api/live/status");
+    const p = s.progress || {};
+    $("ls-status").textContent = `${s.mode || "arrêté"} — ${p.seen || 0}` +
+      (p.total ? "/" + p.total : "") + ` vues, ${p.stacked || 0} empilées, ${p.rejected || 0} rejetées`;
+    if (p.stacked > 0) $("livestk-stack").src = "/api/live/stack.jpg?t=" + Date.now();
+  } catch (e) {}
+}
+setInterval(liveRefresh, 2000);
 
 // ── MiniCam : finder inline + lien ──────────────────────────────────────
 let minicamTimer = null;
