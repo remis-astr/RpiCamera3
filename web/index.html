@@ -9,35 +9,86 @@
 <body>
 <header>
   <h1 id="ui-name">Rpicamera3</h1>
-  <nav id="mode-nav">
-    <a href="#lucky-stack">Lucky Stack</a>
-    <a href="#live-stack">Live Stack</a>
-    <a href="#jsk-live">JSK Live</a>
-    <a href="#galaxy">Galaxy</a>
-    <a href="#collimation">Collimation</a>
-    <a href="#minicam">MiniCam</a>
+  <nav id="tabs">
+    <button class="tab active" data-view="capture">Capture</button>
+    <button class="tab" data-view="gallery">Galerie</button>
+    <button class="tab" data-view="minicam" hidden id="tab-minicam">MiniCam</button>
+    <button class="tab mode-tab" data-view="modes" data-mode="lucky">Lucky</button>
+    <button class="tab mode-tab" data-view="modes" data-mode="live">Live</button>
+    <button class="tab mode-tab" data-view="modes" data-mode="jsk">JSK</button>
+    <button class="tab mode-tab" data-view="modes" data-mode="galaxy">Galaxy</button>
+    <button class="tab mode-tab" data-view="modes" data-mode="collim">Collim</button>
   </nav>
+  <button id="night-toggle" title="Mode nuit">🌙</button>
 </header>
-<main id="mode-root">
-  <div id="preview-wrap">
-    <img id="preview" src="/preview.mjpeg" alt="preview live">
-  </div>
-  <div id="gain-control">
-    <label for="gain-slider">Gain</label>
-    <input type="range" id="gain-slider" min="1" max="64" step="0.1" value="1.0">
-    <span id="gain-value">1.0</span>
-  </div>
-  <p id="status"></p>
 
-  <section id="minicam-panel" hidden>
-    <h2>MiniCam (finder)</h2>
-    <div id="minicam-finder-wrap">
-      <img id="minicam-finder" alt="flux finder MiniCam">
+<main>
+  <!-- Vue Capture -->
+  <section class="view active" id="view-capture">
+    <div class="preview-col">
+      <div id="preview-wrap"><img id="preview" src="/preview.mjpeg" alt="preview live"></div>
     </div>
+    <aside class="controls">
+      <div class="ctrl">
+        <label>Gain <span id="gain-value">1.0</span></label>
+        <input type="range" id="gain-slider" min="1" max="64" step="0.1" value="1.0">
+      </div>
+      <div class="ctrl">
+        <label>Exposition <span id="exp-value">100</span> ms</label>
+        <input type="range" id="exp-slider" min="1" max="5000" step="1" value="100">
+      </div>
+      <div class="actions">
+        <button class="btn" data-capture="photo.png">Photo PNG</button>
+        <button class="btn" data-capture="photo.fits">Photo FITS</button>
+      </div>
+      <fieldset class="rec">
+        <legend>Enregistrement</legend>
+        <label>Durée <input type="number" id="rec-duration" value="30" min="1"> s</label>
+        <label>Intervalle <input type="number" id="rec-interval" value="30" min="1"> s</label>
+        <div class="actions">
+          <button class="btn" data-rec="video-ser">Vidéo SER</button>
+          <button class="btn" data-rec="video-h264">Vidéo H264</button>
+          <button class="btn" data-rec="timelapse">Timelapse</button>
+          <button class="btn" data-rec="allsky">AllSky</button>
+          <button class="btn stop" data-rec="stop">■ Stop</button>
+        </div>
+        <p id="rec-status"></p>
+      </fieldset>
+    </aside>
+  </section>
+
+  <!-- Vue Galerie -->
+  <section class="view" id="view-gallery">
+    <div class="gallery-head">
+      <select id="gallery-cat">
+        <option value="photos">Photos</option>
+        <option value="videos">Vidéos</option>
+        <option value="lucky">Stacks Lucky</option>
+        <option value="live">Stacks Live</option>
+      </select>
+      <span id="disk-usage"></span>
+    </div>
+    <div id="gallery-grid"></div>
+  </section>
+
+  <!-- Vue MiniCam -->
+  <section class="view" id="view-minicam">
+    <div id="minicam-finder-wrap"><img id="minicam-finder" alt="finder MiniCam"></div>
     <a id="minicam-ui-link" class="btn" target="_blank" rel="noopener">Ouvrir l'interface MiniCam</a>
     <p id="minicam-status"></p>
   </section>
+
+  <!-- Vue Modes (moteurs prêts, UI dédiée à venir) -->
+  <section class="view" id="view-modes">
+    <div class="mode-placeholder">
+      <h2 id="mode-title">Mode</h2>
+      <p id="mode-note"></p>
+      <img id="mode-preview" src="/preview.mjpeg" alt="preview">
+    </div>
+  </section>
 </main>
+
+<p id="status"></p>
 <script src="/static/app.js"></script>
 </body>
 </html>
