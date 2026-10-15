@@ -22,6 +22,7 @@ function showView(view, mode) {
     $("mode-note").textContent = note;
   }
   if (view === "gallery") loadGallery();
+  if (view === "lucky") loadSerFiles();
 }
 
 document.querySelectorAll(".tab").forEach((tab) => {
@@ -131,6 +132,59 @@ async function loadGallery() {
       grid.appendChild(el);
     }
   } catch (e) { $("gallery-grid").innerHTML = "<p style='color:var(--dim)'>Galerie indisponible</p>"; }
+}
+
+// ── Lucky Stack (mode de traitement, fonctionnel) ───────────────────────
+$("lk-buffer").addEventListener("input", (e) => $("lk-buf-v").textContent = e.target.value);
+$("lk-sr").addEventListener("input", (e) => $("lk-sr-v").textContent = e.target.value);
+
+function luckyParams() {
+  return { buffer_size: parseInt($("lk-buffer").value), search_radius: parseInt($("lk-sr").value) };
+}
+async function luckyPost(path, body) {
+  const r = await api("/api/lucky/" + path, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}),
+  });
+  $("lk-status").textContent = r.error ? "⚠ " + r.error : JSON.stringify(r);
+  return r;
+}
+$("lk-live").addEventListener("click", () =>
+  luckyPost("live", { ...luckyParams(), restack_interval_s: 5, record_ser: $("lk-recser").checked }));
+$("lk-stop").addEventListener("click", () => luckyPost("stop"));
+$("lk-save").addEventListener("click", () => luckyPost("save"));
+$("lk-replay").addEventListener("click", () => {
+  const rel = $("lk-serfile").value;
+  if (!rel) { $("lk-status").textContent = "Choisir un fichier SER"; return; }
+  luckyPost("replay", { rel, bl_scale: $("lk-ser-ext").checked ? 1.0 : 16.0, ...luckyParams() });
+});
+
+async function luckyRefresh() {
+  if (!$("view-lucky").classList.contains("active")) return;
+  try {
+    const s = await api("/api/lucky/status");
+    const p = s.progress || {};
+    let txt = `${s.mode || "arrêté"} — ${p.ingested || 0}` + (p.total ? "/" + p.total : "") + ` frames, ${p.stacks || 0} stacks`;
+    if (s.last) txt += ` · dernier: ${s.last.n_frames}f ${s.last.n_aps}AP q=${s.last.mean_quality} ${s.last.elapsed_ms}ms`;
+    $("lk-status").textContent = txt;
+    if (p.stacks > 0) $("lucky-stack").src = "/api/lucky/stack.jpg?t=" + Date.now();
+  } catch (e) {}
+}
+setInterval(luckyRefresh, 2000);
+
+// Peupler la liste des SER quand on ouvre l'onglet Lucky
+async function loadSerFiles() {
+  try {
+    const d = await api("/api/gallery/list/videos");
+    const sel = $("lk-serfile");
+    const cur = sel.value;
+    sel.innerHTML = '<option value="">— choisir un SER —</option>';
+    for (const it of d.items.filter((i) => i.type === "ser")) {
+      const o = document.createElement("option");
+      o.value = it.rel; o.textContent = `${it.name} (${it.size_mb} Mo)`;
+      sel.appendChild(o);
+    }
+    sel.value = cur;
+  } catch (e) {}
 }
 
 // ── MiniCam : finder inline + lien ──────────────────────────────────────

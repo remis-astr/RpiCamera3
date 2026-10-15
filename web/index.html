@@ -13,7 +13,7 @@
     <button class="tab active" data-view="capture">Capture</button>
     <button class="tab" data-view="gallery">Galerie</button>
     <button class="tab" data-view="minicam" hidden id="tab-minicam">MiniCam</button>
-    <button class="tab mode-tab" data-view="modes" data-mode="lucky">Lucky</button>
+    <button class="tab mode-tab" data-view="lucky">Lucky</button>
     <button class="tab mode-tab" data-view="modes" data-mode="live">Live</button>
     <button class="tab mode-tab" data-view="modes" data-mode="jsk">JSK</button>
     <button class="tab mode-tab" data-view="modes" data-mode="galaxy">Galaxy</button>
@@ -76,6 +76,36 @@
     <div id="minicam-finder-wrap"><img id="minicam-finder" alt="finder MiniCam"></div>
     <a id="minicam-ui-link" class="btn" target="_blank" rel="noopener">Ouvrir l'interface MiniCam</a>
     <p id="minicam-status"></p>
+  </section>
+
+  <!-- Vue Lucky Stack (fonctionnelle) -->
+  <section class="view" id="view-lucky">
+    <div class="preview-col">
+      <div id="lucky-wrap"><img id="lucky-stack" alt="stack Lucky"></div>
+    </div>
+    <aside class="controls">
+      <div class="ctrl">
+        <label>Buffer (meilleures frames) <span id="lk-buf-v">50</span></label>
+        <input type="range" id="lk-buffer" min="5" max="200" step="5" value="50">
+      </div>
+      <div class="ctrl">
+        <label>Rayon de recherche <span id="lk-sr-v">16</span> px</label>
+        <input type="range" id="lk-sr" min="4" max="48" step="1" value="16">
+      </div>
+      <div class="actions">
+        <button class="btn" id="lk-live">▶ Live</button>
+        <label style="font-size:.78rem"><input type="checkbox" id="lk-recser"> + SER</label>
+        <button class="btn stop" id="lk-stop">■ Stop</button>
+        <button class="btn" id="lk-save">💾 Sauver</button>
+      </div>
+      <fieldset class="rec">
+        <legend>Rejeu fichier SER</legend>
+        <select id="lk-serfile"><option value="">— choisir un SER —</option></select>
+        <label style="font-size:.78rem"><input type="checkbox" id="lk-ser-ext" checked> SER externe (8-bit non décalé)</label>
+        <button class="btn" id="lk-replay">▶ Rejouer</button>
+      </fieldset>
+      <p id="lk-status"></p>
+    </aside>
   </section>
 
   <!-- Vue Modes (moteurs prêts, UI dédiée à venir) -->
