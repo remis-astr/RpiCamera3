@@ -24,7 +24,7 @@ class QualityConfig:
     min_star_separation: int = 10       # distance min entre étoiles (px)
     min_stars: int = 10                 # minimum pour tenter l'alignement (0 = min technique)
     # Garde-fous anti-transformation aberrante
-    max_drift: float = 50.0             # px
+    max_drift: float = 50.0             # px : saut max entre deux images acceptées
     max_rotation: float = 5.0           # degrés
     min_scale: float = 0.95
     max_scale: float = 1.05

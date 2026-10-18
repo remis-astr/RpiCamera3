@@ -72,6 +72,9 @@ class AdvancedAligner:
         self.reference_image = None
         self.reference_stars = None
         self.is_color = False
+        # Dernière translation acceptée (dy, dx) : a priori pour le vote de
+        # Hough et base du contrôle de saut (voir align()).
+        self._prior: tuple[float, float] | None = None
     
     def set_reference(self, image):
         """
@@ -82,6 +85,7 @@ class AdvancedAligner:
         """
         self.reference_image = image.copy()
         self.is_color = len(image.shape) == 3
+        self._prior = (0.0, 0.0)
 
         h, w = image.shape[:2]
         frac = getattr(self.config, 'canvas_margin_frac', 0.0)
@@ -174,10 +178,14 @@ class AdvancedAligner:
         if transform is None:
             return image, {}, False
 
-        # Vérifier drift
-        drift = np.sqrt(params.get('dx', 0)**2 + params.get('dy', 0)**2)
-        if drift > self.config.quality.max_drift:
-            print(f"  [REJECT] Drift trop grand: {drift:.1f}px")
+        # Vérifier le SAUT de dérive depuis la dernière image acceptée — pas
+        # la dérive totale depuis la référence : sans guidage le champ dérive
+        # de quelques px par pose, et un plafond absolu rejetait tout passé
+        # ~15 poses (mesuré sur M81 : 14/30 acceptées, 30/30 avec ce contrôle).
+        pdy, pdx = self._prior or (0.0, 0.0)
+        jump = np.sqrt((params.get('dx', 0) - pdx)**2 + (params.get('dy', 0) - pdy)**2)
+        if jump > self.config.quality.max_drift:
+            print(f"  [REJECT] Saut de dérive trop grand: {jump:.1f}px")
             return image, params, False
 
         # Vérifier rotation (sauf pour mode TRANSLATION)
@@ -193,6 +201,8 @@ class AdvancedAligner:
             if scale < self.config.quality.min_scale or scale > self.config.quality.max_scale:
                 print(f"  [REJECT] Scale aberrant: {scale:.4f} (plage {self.config.quality.min_scale}-{self.config.quality.max_scale})")
                 return image, params, False
+
+        self._prior = (float(params.get('dy', 0)), float(params.get('dx', 0)))
 
         # Appliquer transformation
         aligned = self._apply_transform(image, transform)
@@ -246,7 +256,7 @@ class AdvancedAligner:
             return None, {}
 
         # Pic Hough → translation consensus
-        best_key = max(vote_grid, key=lambda k: vote_grid[k])
+        best_key = self._hough_peak(vote_grid, bin_size)
         best_dy = best_key[0] * bin_size
         best_dx = best_key[1] * bin_size
         peak_votes = vote_grid[best_key]
@@ -289,6 +299,21 @@ class AdvancedAligner:
 
         return transform, params
     
+    def _hough_peak(self, vote_grid, bin_size):
+        """Case de vote retenue : la plus votée près de la dernière translation
+        acceptée (dans max_drift) s'il y en a une, sinon la plus votée tout
+        court. Évite les faux pics d'un champ riche (vu sur M81 : un faux pic
+        à 108 px battait la vraie dérive de 30 px par 28 votes contre 33,
+        puis la devançait sur d'autres images)."""
+        best_key = max(vote_grid, key=lambda k: vote_grid[k])
+        if self._prior is None:
+            return best_key
+        pdy, pdx = self._prior
+        r = self.config.quality.max_drift + bin_size
+        near = [k for k in vote_grid
+                if (k[0] * bin_size - pdy) ** 2 + (k[1] * bin_size - pdx) ** 2 <= r * r]
+        return max(near, key=lambda k: vote_grid[k]) if near else best_key
+
     def _hough_match(self, ref_pts, cur_pts, match_threshold, bin_size=15):
         """Retourne liste de paires (ref_pt, cur_pt) via vote Hough sur la translation.
 
@@ -311,7 +336,7 @@ class AdvancedAligner:
         if not candidate_pairs:
             return []
 
-        best_key = max(vote_grid, key=lambda k: vote_grid[k])
+        best_key = self._hough_peak(vote_grid, bin_size)
         best_dy = best_key[0] * bin_size
         best_dx = best_key[1] * bin_size
         peak_drift = float(np.sqrt(best_dx**2 + best_dy**2))
