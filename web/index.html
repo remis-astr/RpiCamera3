@@ -26,6 +26,34 @@
   <button id="night-toggle" title="Mode nuit">🌙</button>
 </header>
 
+<!-- Accès distant : choix du mode de traitement, avant de commencer -->
+<div id="chooser" hidden>
+  <div class="ch-box">
+    <h2>Où faire les calculs&nbsp;?</h2>
+    <p class="pa-note">À choisir avant de commencer ; on peut en changer à tout moment avec ⇄.</p>
+    <div class="ch-cards">
+      <div class="ch-card">
+        <p class="ch-title">🍓 Sur le Raspberry Pi 5</p>
+        <p>Interface RpiCamera3 : Capture, Lucky, Live, JSK, Galaxy, Collimation, Polar.</p>
+        <p>Le Pi empile et traite ; cet appareil affiche le résultat. Peu de débit réseau.</p>
+        <p class="ch-tip">Conseillé sur téléphone ou avec un Wi-Fi faible.</p>
+        <button class="btn pa-main" id="ch-pi">Utiliser le Pi 5</button>
+      </div>
+      <div class="ch-card">
+        <p class="ch-title">💻 Dans ce navigateur (Multicam)</p>
+        <p>Pages Lucky Stack et Live Stack de Multicam.</p>
+        <p>Le Pi envoie les images RAW (avec présélection possible) ; cet appareil empile.</p>
+        <p class="ch-gpu" id="ch-gpu">Vérification du GPU…</p>
+        <div class="actions">
+          <button class="btn pa-main" data-mc="lucky_stack.html">Lucky Stack</button>
+          <button class="btn pa-main" data-mc="live_stack.html">Live Stack</button>
+        </div>
+      </div>
+    </div>
+    <label class="ch-remember"><input type="checkbox" id="ch-remember"> Se souvenir de mon choix sur cet appareil</label>
+  </div>
+</div>
+
 <main>
   <!-- Vue Capture -->
   <section class="view active" id="view-capture">

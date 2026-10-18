@@ -1195,13 +1195,40 @@ if (ON_PI) {
     link.classList.add("active");
   });
 }
-// À distance : le bouton dit d'avance si les pages Multicam calculeront sur
-// GPU ou sur le processeur de cet appareil (et pourquoi, au survol / appui).
-if (!ON_PI) rc3GpuCheck().then((r) => {
+// ── Choix du mode de traitement (accès distant) ─────────────────────────
+// Avant de commencer : calculs sur le Pi 5 (cette interface) ou dans le
+// navigateur (pages Multicam, WebGPU). Choix mémorisable par appareil ;
+// « ⇄ » (ici et dans les pages Multicam) ramène à ce choix (/?choose).
+const PROC_KEY = "procMode";   // "pi" | "web:<page Multicam>"
+const procSaved = () => { try { return localStorage.getItem(PROC_KEY); } catch (e) { return null; } };
+function procRemember(v) {
+  try { $("ch-remember").checked ? localStorage.setItem(PROC_KEY, v) : localStorage.removeItem(PROC_KEY); } catch (e) {}
+}
+if (!ON_PI) {
+  const saved = procSaved();
+  const force = new URLSearchParams(location.search).has("choose");
+  if (!force && saved && saved.startsWith("web:")) location.replace("/mc/" + saved.slice(4));
+  else if (force || saved !== "pi") $("chooser").hidden = false;
+  $("ch-remember").checked = !!saved;
+  $("ch-pi").addEventListener("click", () => {
+    procRemember("pi");
+    $("chooser").hidden = true;
+    history.replaceState(null, "", "/");
+  });
+  document.querySelectorAll("[data-mc]").forEach((b) => b.addEventListener("click", () => {
+    procRemember("web:" + b.dataset.mc);
+    location.href = "/mc/" + b.dataset.mc;
+  }));
   const link = $("mc-link");
-  link.textContent = "Navigateur ↗ " + (r.gpu ? "⚡GPU" : "🐢CPU");
-  link.title = (r.gpu ? "Pages Multicam : calcul GPU — " : "Pages Multicam : calcul sur le processeur — ") + r.why;
-});
+  link.textContent = "⇄ Mode";
+  link.title = "Changer de mode de traitement (Pi 5 ou navigateur)";
+  link.addEventListener("click", (e) => { e.preventDefault(); $("chooser").hidden = false; });
+  rc3GpuCheck().then((r) => {
+    $("ch-gpu").textContent = r.gpu ? `⚡ GPU disponible : calcul WebGPU (${r.why})`
+      : `🐢 Pas de WebGPU ici : calcul sur le processeur, plus lent — ${r.why}`;
+    $("ch-gpu").classList.add(r.gpu ? "ok" : "cpu");
+  });
+}
 $("rm-exit").addEventListener("click", () => {
   showView("capture");
   document.querySelector('.tab[data-view="capture"]').classList.add("active");

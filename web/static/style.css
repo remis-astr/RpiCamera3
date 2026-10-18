@@ -274,6 +274,24 @@ body.night .vw-focus { background: rgba(10,0,0,0.88); border-color: #400; }
   .vw-score { font-size: 1.2rem; }
 }
 
+/* Choix du mode de traitement (accès distant) */
+#chooser {
+  position: fixed; inset: 0; z-index: 50; overflow-y: auto; background: var(--bg);
+  display: flex; align-items: flex-start; justify-content: center; padding: 1rem;
+}
+#chooser[hidden] { display: none; }
+.ch-box { width: 100%; max-width: 52rem; display: flex; flex-direction: column; gap: 0.8rem; }
+.ch-box h2 { margin: 0.3rem 0 0; color: var(--accent); font-size: 1.3rem; }
+.ch-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0.8rem; }
+.ch-card { background: var(--panel); border-radius: 0.5rem; padding: 0.9rem; display: flex; flex-direction: column; gap: 0.5rem; }
+.ch-card p { margin: 0; font-size: 0.9rem; }
+.ch-card .ch-title { font-size: 1.1rem; color: var(--accent); }
+.ch-card .ch-tip, .ch-card .ch-gpu { color: var(--dim); font-size: 0.82rem; }
+.ch-card .ch-gpu.ok { color: #7c7; }
+.ch-card .ch-gpu.cpu { color: #fa4; }
+.ch-card .btn.pa-main { flex: 1; margin-top: auto; }
+.ch-remember { font-size: 0.85rem; color: var(--dim); }
+
 /* Mode distant (écran du Pi) : toute la largeur, adresses en grille (tient
    sur l'écran 7" 1024×600), défilement si besoin */
 #view-remote { overflow-y: auto; }

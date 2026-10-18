@@ -23,6 +23,13 @@ MC_DIR = Path(__file__).resolve().parent.parent.parent / "web" / "multicam"
 _TEXT_EXTS = {".html", ".js", ".css"}
 _HIDE_NAV = ('<style>/* Rpicamera3 : pages Multicam sans routes ici */'
              'a[href$="guidage.html"],a[href$="photos_gallery.html"]{display:none!important}</style>')
+# Le lien « Caméra » et le logo ramènent au choix du mode de traitement
+# (Pi 5 ou navigateur) au lieu d'ouvrir directement l'interface Rpicamera3.
+_MODE_LINK = (
+    '<script>addEventListener("DOMContentLoaded",()=>{'
+    'document.querySelectorAll(\'a[href="/"]\').forEach(a=>{a.href="/?choose";'
+    'if(!a.classList.contains("brand")){a.textContent="⇄ Mode";'
+    'a.title="Changer de mode de traitement (Pi 5 ou navigateur)";}});});</script>')
 # Badge « calcul GPU / processeur », en tête de la zone d'image (au-dessus
 # du bandeau de Multicam) : Multicam ne signale que l'échec du WebGPU
 # (#gpu-warn) ; le badge dit aussi quand le GPU est actif, et suit ce
@@ -68,7 +75,7 @@ async def mc_file(path: str) -> Response:
         return FileResponse(target)
     text = target.read_text(encoding="utf-8").replace("/static/", "/mc/")
     if target.suffix == ".html":
-        text = text.replace("</head>", _HIDE_NAV + _GPU_BADGE + "</head>", 1)
+        text = text.replace("</head>", _HIDE_NAV + _MODE_LINK + _GPU_BADGE + "</head>", 1)
     media = mimetypes.guess_type(target.name)[0] or "text/plain"
     if target.suffix == ".js":
         media = "text/javascript"
