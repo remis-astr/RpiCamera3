@@ -1,6 +1,8 @@
 """Routes du mode Live Stack — pilotage live/rejeu + affichage du stack."""
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
@@ -21,6 +23,7 @@ def _controller(request: Request) -> LiveStackController:
 
 
 class StartBody(BaseModel):
+    engine: Literal["rpicamera3", "multicam"] = "rpicamera3"   # multicam = DSO de Multicam sous Node
     alignment_mode: str = AlignmentMode.ROTATION   # translation | rotation | affine
     stacking_method: str = "mean"                  # mean | kappa_sigma
     min_stars: int = Field(10, ge=1, le=200)
@@ -35,8 +38,7 @@ def _apply(ctrl: LiveStackController, body: StartBody) -> None:
     cfg = LiveStackConfig(alignment_mode=body.alignment_mode, stacking_method=body.stacking_method)
     cfg.quality.min_stars = body.min_stars
     ctrl.config = cfg
-    from backend.modes.live_stack.engine import LiveStackEngine
-    ctrl.engine = LiveStackEngine(cfg, bl_scale=ctrl.bl_scale)
+    ctrl.use_engine(body.engine)
 
 
 @router.post("/live")

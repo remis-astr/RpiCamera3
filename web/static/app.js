@@ -199,6 +199,7 @@ async function loadSerFiles(selId) {
 $("ls-stars").addEventListener("input", (e) => $("ls-stars-v").textContent = e.target.value);
 function liveParams() {
   return {
+    engine: $("ls-engine").value,
     alignment_mode: $("ls-align").value,
     stacking_method: $("ls-stack").value,
     min_stars: parseInt($("ls-stars").value),
@@ -269,8 +270,10 @@ async function liveRefresh() {
     if (!lsStretchSynced) { lsShowStretch(s.stretch); lsStretchSynced = true; }
     drawLiveHist(s.hist);
     const p = s.progress || {};
+    const rep = s.report;
     $("ls-status").textContent = `${s.mode || "arrêté"} — ${p.seen || 0}` +
-      (p.total ? "/" + p.total : "") + ` vues, ${p.stacked || 0} empilées, ${p.rejected || 0} rejetées`;
+      (p.total ? "/" + p.total : "") + ` vues, ${p.stacked || 0} empilées, ${p.rejected || 0} rejetées` +
+      (s.engine === "multicam" && rep ? ` · ${rep.stars ?? "?"} étoiles, HFR ${rep.hfr != null ? rep.hfr.toFixed(1) : "?"} px, ${rep.hotPixels ?? 0} pixels chauds` : "");
     if (p.stacked > 0) $("livestk-stack").src = "/api/live/stack.jpg?t=" + Date.now();
   } catch (e) {}
 }

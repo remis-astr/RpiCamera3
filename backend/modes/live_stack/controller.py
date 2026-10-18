@@ -27,6 +27,27 @@ from backend.processing.stretch import StretchParams, histogram, stretch_u8
 log = logging.getLogger(__name__)
 
 
+def _replay_bayer_info(path: Path) -> tuple[str, float, int]:
+    """(motif Bayer, niveau de noir 16 bits, décalage vers 16 bits) d'une
+    source de rejeu pour le moteur Multicam, qui attend du RAW justifié MSB.
+    SER : vraies valeurs à la profondeur de l'en-tête ; dossier FITS : en-têtes
+    de notre fits_writer (BAYERPAT, BITDEPTH, BLKLEVEL)."""
+    from backend.capture.video import _BAYER_TO_COLOR_ID
+    color_to_bayer = {v: k for k, v in _BAYER_TO_COLOR_ID.items()}
+    if path.suffix.lower() == ".ser":
+        with SerReader(path) as r:
+            h = r.header
+            return color_to_bayer.get(h.color_id, "RGGB"), 0.0, max(0, 16 - h.bit_depth)
+    from astropy.io import fits as _fits
+    first = next(iter(sorted(path.glob("*.fits"))), None)
+    if first is None:
+        return "RGGB", 0.0, 0
+    hdr = _fits.getheader(first)
+    shift = max(0, 16 - int(hdr.get("BITDEPTH", 16)))
+    return (str(hdr.get("BAYERPAT", "RGGB")).strip() or "RGGB",
+            float(hdr.get("BLKLEVEL", 0)) * (1 << shift), shift)
+
+
 class LiveStackController:
     def __init__(self, storage, config: LiveStackConfig | None = None, bl_scale: float = 16.0):
         self.storage = storage
@@ -47,10 +68,32 @@ class LiveStackController:
         self.hist: list[int] = []
         self.progress = {"seen": 0, "stacked": 0, "rejected": 0, "total": 0}
 
+    # ── Moteur ───────────────────────────────────────────────────────────
+    # "rpicamera3" : moteur Python d'origine (débayérisage + alignement
+    # étoiles + mean/kappa-sigma) ; "multicam" : pipeline ciel profond de
+    # Multicam exécuté sous Node (voir dso_node.py) — même résultat que les
+    # pages Multicam du mode navigateur.
+    engine_name = "rpicamera3"
+
+    def use_engine(self, name: str, bayer: str = "RGGB", black16: float = 0.0,
+                   input_shift: int = 0) -> None:
+        old = self.engine
+        if hasattr(old, "close"):
+            old.close()
+        self.engine_name = name
+        if name == "multicam":
+            from backend.modes.live_stack.dso_node import DsoNodeEngine
+            self.engine = DsoNodeEngine(bayer=bayer, black16=black16, input_shift=input_shift)
+        else:
+            self.engine = LiveStackEngine(self.config, bl_scale=self.bl_scale)
+
     # ── Live ─────────────────────────────────────────────────────────────
     def start_live(self, camera) -> None:
         if self.mode:
             raise RuntimeError("Live Stack déjà actif")
+        if self.engine_name == "multicam":
+            self.use_engine("multicam", bayer=camera.bayer_pattern,
+                            black16=float(camera.profile.black_level))
         self._reset()
         self.mode = "live"
         self._thread = threading.Thread(target=self._live_loop, args=(camera,),
@@ -72,10 +115,14 @@ class LiveStackController:
     def start_replay(self, path: str, bl_scale: float | None = None) -> None:
         if self.mode:
             raise RuntimeError("Live Stack déjà actif")
-        self._reset()
         if bl_scale is not None:
             self.bl_scale = bl_scale
+        if self.engine_name == "multicam":
+            bayer, black16, shift = _replay_bayer_info(Path(path))
+            self.use_engine("multicam", bayer=bayer, black16=black16, input_shift=shift)
+        elif bl_scale is not None:
             self.engine = LiveStackEngine(self.config, bl_scale=bl_scale)
+        self._reset()
         self.mode = "replay"
         self._thread = threading.Thread(target=self._replay_loop, args=(Path(path),),
                                         daemon=True, name="live-replay")
@@ -154,7 +201,8 @@ class LiveStackController:
         cv2.imwrite(str(png_path), cv2.cvtColor(stretch_u8(rgb, self.stretch), cv2.COLOR_RGB2BGR))
         fits_path = png_path.with_suffix(".fits")
         # Échelle d'entrée : [0,65535] en live (MSB ×16), ÷16/bl_scale en rejeu
-        write_stack_fits(fits_path, rgb, full_scale=65535.0 * self.bl_scale / 16.0,
+        full = 65535.0 if self.engine_name == "multicam" else 65535.0 * self.bl_scale / 16.0
+        write_stack_fits(fits_path, rgb, full_scale=full,
                          nstack=self.progress["stacked"], stackmod="live")
         return {"png": str(png_path.relative_to(self.storage.base)),
                 "fits": str(fits_path.relative_to(self.storage.base))}
@@ -163,6 +211,8 @@ class LiveStackController:
         return {"mode": self.mode, "active": self.mode is not None,
                 "progress": dict(self.progress),
                 "accepted": self.engine.accepted, "rejected": self.engine.rejected,
+                "engine": self.engine_name,
+                "report": getattr(self.engine, "last_report", None),
                 "stretch": self.stretch.as_dict(), "hist": self.hist}
 
     def stop(self) -> None:

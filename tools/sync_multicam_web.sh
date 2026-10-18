@@ -10,7 +10,10 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 gh repo clone remis-astr/Multicam "$tmp/mc" -- -q
 git -C "$tmp/mc" checkout -q "$ref"
-rsync -a --delete "$tmp/mc/opt/minicam/web/" "$root/web/multicam/"
+rsync -a --delete --exclude package.json "$tmp/mc/opt/minicam/web/" "$root/web/multicam/"
 commit="$(git -C "$tmp/mc" log -1 --format='%h %cs %s')"
 echo "remis-astr/Multicam opt/minicam/web @ $commit" > "$root/web/multicam/SOURCE"
+# Modules ES pour Node (moteur Live Stack « Multicam DSO » exécuté sur le Pi 5,
+# backend/modes/live_stack/dso_worker.mjs) ; sans effet côté navigateur.
+echo '{"type": "module", "private": true}' > "$root/web/multicam/package.json"
 echo "web/multicam ← Multicam $commit"

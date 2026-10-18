@@ -38,6 +38,13 @@ class StarDetector:
         Returns:
             Array de positions (N, 2) avec [y, x]
         """
+        # Médiane 3×3 d'abord : un pixel chaud isolé (fixe d'une pose à
+        # l'autre) disparaît, une étoile (plusieurs px) reste. Sans cela les
+        # pixels chauds passaient pour des étoiles et « s'alignaient » sur
+        # l'identité (dérive 0 avec 11-12 appariements, vu sur M81) : pose
+        # empilée sans recalage. Multicam corrige de même les pixels chauds
+        # avant la détection (dso_stacker.js).
+        image = cv2.medianBlur(np.ascontiguousarray(image, dtype=np.float32), 3)
         mean, median, std = sigma_clipped_stats(image, sigma=3.0)
         threshold = median + self.config.quality.star_detection_sigma * std
         smoothed = ndimage.gaussian_filter(image, sigma=1.5)
