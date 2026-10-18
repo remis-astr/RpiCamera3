@@ -382,7 +382,7 @@ function wireBrowse(prefix, opts) {
 const ST_FIELDS = [   // id, clé serveur, libellé, min, max, pas, décimales, méthode
   ["black", "black_pct", "Point noir", 0, 20, 0.1, 1, null, " %"],
   ["white", "white_pct", "Point blanc", 90, 100, 0.05, 2, null, " %"],
-  ["gamma", "gamma", "Gamma", 0.1, 1.5, 0.01, 2, "gamma"],
+  ["gamma", "gamma", "Gamma", 0.05, 3, 0.01, 2, "gamma"],
   ["asinh", "asinh_factor", "Force asinh", 1, 200, 1, 0, "asinh"],
   ["D", "ghs_D", "Force D", 0, 10, 0.05, 2, "ghs"],
   ["b", "ghs_b", "Intensité locale b", -5, 20, 0.01, 2, "ghs"],

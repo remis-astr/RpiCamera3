@@ -78,7 +78,7 @@ class StretchBody(BaseModel):
     method: str | None = Field(None, pattern="^(gamma|asinh|ghs)$")
     black_pct: float | None = Field(None, ge=0.0, le=50.0)
     white_pct: float | None = Field(None, ge=50.0, le=100.0)
-    gamma: float | None = Field(None, ge=0.1, le=3.0)
+    gamma: float | None = Field(None, ge=0.05, le=3.0)
     asinh_factor: float | None = Field(None, ge=1.0, le=500.0)
     ghs_D: float | None = Field(None, ge=0.0, le=10.0)
     ghs_b: float | None = Field(None, ge=-5.0, le=20.0)
