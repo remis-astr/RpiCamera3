@@ -37,9 +37,22 @@ chromium \
     --disable-session-crashed-bubble \
     --disable-infobars \
     --noerrdialogs \
+    --password-store=basic \
     --check-for-update-interval=31536000 \
     http://127.0.0.1:8000/ \
     >> /home/admin/rpicamera3.log 2>&1 &
 CHROMIUM_PID=$!
+
+# Fermer le splash (sinok-splash.service) une fois la fenêtre kiosk affichée
+# par-dessus, pour ne pas laisser voir le bureau entre les deux, et pas avant
+# la fin de son animation (8 s depuis son lancement, cf. son fichier PID).
+sleep 3
+SPLASH_PID_FILE=/tmp/sinok_splash.pid
+for i in $(seq 1 20); do
+    [ -f "$SPLASH_PID_FILE" ] || break
+    [ $(( $(date +%s) - $(stat -c %Y "$SPLASH_PID_FILE") )) -ge 9 ] && break
+    sleep 0.5
+done
+pkill -f 'sinok_splash.py|rpicamera3_splash.py' 2>/dev/null || true
 
 wait "$BACKEND_PID" "$CHROMIUM_PID"

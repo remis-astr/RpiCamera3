@@ -1,0 +1,16 @@
+[Unit]
+Description=Rpicamera3 - backend + UI kiosk (écran local)
+After=graphical-session.target sinok-splash.service
+
+[Service]
+Type=simple
+Environment="DISPLAY=:0"
+Environment="XAUTHORITY=/home/admin/.Xauthority"
+ExecStart=/home/admin/RpiCamera3/start_rpicamera3.sh
+Restart=on-failure
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

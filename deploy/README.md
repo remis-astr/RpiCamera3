@@ -64,6 +64,30 @@ sudo systemctl enable --now rpicamera3-net-init rpicamera3-api
 sudo nmcli connection reload
 ```
 
+### Démarrage auto sur l'écran local (backend + UI kiosk)
+
+Service utilisateur (session graphique), à la place de `rpicamera3-api` :
+il lance `start_rpicamera3.sh`, qui ferme le splash SINOK
+(`~/.config/systemd/user/sinok-splash.service`, hors dépôt) une fois le
+kiosk affiché.
+
+```bash
+cp deploy/home/admin/.config/systemd/user/rpicamera3.service ~/.config/systemd/user/
+systemctl --user disable rpicamera2.service    # ancien lanceur (+ ~/.config/autostart/rpicamera2.desktop)
+systemctl --user daemon-reload
+systemctl --user enable rpicamera3.service
+```
+
+Splash : `tools/splash/rpicamera3_splash.py`, lancé par
+`deploy/home/admin/.config/systemd/user/sinok-splash.service` (nom historique).
+Pour qu'une invite du trousseau GNOME ouverte au démarrage passe derrière lui,
+ajouter dans `~/.config/labwc/rc.xml`, juste avant `</openbox_config>` (puis
+`kill -HUP $(pgrep -x labwc)`) :
+
+```xml
+<windowRules><windowRule identifier="rpicamera3-splash"><action name="ToggleAlwaysOnTop"/></windowRule></windowRules>
+```
+
 ## Config applicative
 
 `/etc/rpicamera3/config.toml` (voir `backend/config.py` pour les valeurs par

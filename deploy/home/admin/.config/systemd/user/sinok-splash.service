@@ -1,0 +1,16 @@
+[Unit]
+Description=Splash Rpicamera3 (ancien : sinok_splash.py, cf. .sinok_bak)
+After=graphical-session.target
+Before=rpicamera3.service
+
+[Service]
+Type=simple
+Environment="DISPLAY=:0"
+Environment="XAUTHORITY=/home/admin/.Xauthority"
+ExecStart=/home/admin/RpiCamera3/tools/splash/rpicamera3_splash.py
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=3
+
+[Install]
+WantedBy=default.target
