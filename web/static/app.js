@@ -92,20 +92,58 @@ async function startRecording(kind) {
     if (kind === "video-ser") { path = "/api/record/video"; body = { format: "ser", duration_s: duration }; }
     else if (kind === "video-h264") { path = "/api/record/video"; body = { format: "h264", duration_s: duration }; }
     else if (kind === "timelapse") { path = "/api/record/timelapse"; body = { interval_s: interval }; }
-    else if (kind === "allsky") { path = "/api/record/allsky"; body = { interval_s: interval }; }
+    else if (kind === "allsky") { path = "/api/record/allsky"; body = allskyParams(interval); }
     res = await api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   }
   $("rec-status").textContent = res.error ? "⚠ " + res.error : JSON.stringify(res);
 }
+function allskyParams(interval) {
+  const num = (id) => parseFloat($(id).value) || 0;
+  return {
+    interval_s: interval, duration_s: num("as-duration") * 60,
+    gain_mode: $("as-gain-mode").value, mean_target: num("as-target") / 100,
+    mean_threshold: num("as-thr") / 100, max_gain: num("as-maxgain") || 64,
+    exposure_ms: num("as-expo"), stack_count: Math.max(1, Math.round(num("as-stack"))),
+    stretch: $("as-stretch").checked, save_fits: $("as-fits").checked,
+    video: $("as-video").checked, video_fps: Math.round(num("as-fps")) || 25,
+    cleanup_jpegs: $("as-cleanup").checked,
+  };
+}
 async function refreshRecStatus() {
   try {
     const s = await api("/api/record/status");
-    if (s.active) {
-      $("rec-status").textContent = `● enreg. ${s.frames || 0} frames` +
-        (s.gain ? ` gain ${s.gain}` : "") + (s.session_id ? ` [${s.session_id}]` : "");
+    if (s.active || (s.kind === "allsky" && s.video)) {
+      let t = (s.active ? "● enreg. " : "terminé : ") + `${s.frames || 0} vues`;
+      if (s.kind === "allsky") {
+        t += ` · gain ${s.gain}` + (s.mean != null ? ` · luminosité ${Math.round(s.mean * 100)} % (cible ${Math.round(s.target * 100)} %)` : "");
+        const v = s.video;
+        if (v) t += v.running ? " · 🎞 assemblage de la vidéo…" : v.ok ? ` · 🎞 vidéo ${v.frames} vues, ${v.seconds} s` : ` · ⚠ vidéo : ${v.error}`;
+      } else if (s.gain) t += ` gain ${s.gain}`;
+      if (s.session_id) t += ` [${s.session_id}]`;
+      $("rec-status").textContent = t;
     }
   } catch (e) {}
 }
+// Vidéo d'une séquence AllSky passée (autre cadence, ou séquence sans vidéo)
+async function loadAllskySessions() {
+  try {
+    const d = await api("/api/gallery/sessions/allsky");
+    $("as-session").innerHTML = d.sessions.length
+      ? d.sessions.map((x) => `<option value="${x.session_id}">${x.session_id} — ${x.frames} vues</option>`).join("")
+      : '<option value="">aucune séquence</option>';
+  } catch (e) {}
+}
+$("as-opts").addEventListener("toggle", () => { if ($("as-opts").open) loadAllskySessions(); });
+$("as-assemble").addEventListener("click", async () => {
+  const sid = $("as-session").value;
+  if (!sid) return;
+  $("rec-status").textContent = `🎞 assemblage de ${sid}…`;
+  const r = await api("/api/record/allsky/video", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session_id: sid, video_fps: Math.round(parseFloat($("as-fps").value)) || 25,
+                           cleanup_jpegs: $("as-cleanup").checked }) });
+  $("rec-status").textContent = r.error ? "⚠ " + r.error : `🎞 vidéo ${r.frames} vues (${r.seconds} s) → ${r.path}`;
+  loadAllskySessions();
+});
 setInterval(refreshRecStatus, 2000);
 
 // ── Galerie ─────────────────────────────────────────────────────────────

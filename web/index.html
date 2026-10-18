@@ -57,6 +57,28 @@
         </div>
         <p id="rec-status"></p>
       </fieldset>
+      <details class="rec" id="as-opts">
+        <summary>Options AllSky</summary>
+        <div class="as-grid">
+          <label>Gain <select id="as-gain-mode"><option value="auto">automatique</option><option value="fixed">fixe (gain courant)</option></select></label>
+          <label>Luminosité visée <input type="number" id="as-target" value="30" min="5" max="80"> %</label>
+          <label>Tolérance <input type="number" id="as-thr" value="5" min="1" max="20"> %</label>
+          <label>Gain max <input type="number" id="as-maxgain" value="64" min="1" max="64" step="0.1"></label>
+          <label>Pose <input type="number" id="as-expo" value="0" min="0" step="1"> ms <span class="pa-note">(0 = actuelle)</span></label>
+          <label>Durée max <input type="number" id="as-duration" value="0" min="0"> min <span class="pa-note">(0 = jusqu'à Stop)</span></label>
+          <label>Empiler <input type="number" id="as-stack" value="1" min="1" max="10"> image(s) par vue</label>
+          <label><input type="checkbox" id="as-stretch"> Étirement auto de chaque vue</label>
+          <label><input type="checkbox" id="as-fits"> FITS RAW en plus</label>
+          <label><input type="checkbox" id="as-video" checked> Vidéo MP4 en fin de séquence</label>
+          <label>Cadence vidéo <input type="number" id="as-fps" value="25" min="5" max="60"> i/s</label>
+          <label><input type="checkbox" id="as-cleanup"> Supprimer les JPEG après la vidéo</label>
+        </div>
+        <div class="as-redo">
+          <label>Vidéo d'une séquence passée</label>
+          <select id="as-session"></select>
+          <button class="btn" id="as-assemble">🎞 Assembler</button>
+        </div>
+      </details>
     </aside>
   </section>
 

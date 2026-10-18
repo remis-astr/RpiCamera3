@@ -6,11 +6,13 @@ déjà en thread ; ces routes ne font que les piloter et exposer leur état.
 """
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from backend.capture.allsky import AllSkySession
+from backend.capture.allsky import AllSkyConfig, AllSkySession, assemble_video
 from backend.capture.timelapse import TimelapseConfig, TimelapseSession
 from backend.capture.video import VideoRecorder
 
@@ -44,9 +46,24 @@ class TimelapseBody(BaseModel):
 
 class AllSkyBody(BaseModel):
     interval_s: float = Field(30.0, gt=0)
-    mean_target: float = Field(0.30, ge=0, le=1)
-    save_jpeg: bool = True
+    duration_s: float = Field(0.0, ge=0)                 # 0 = jusqu'à l'arrêt
+    gain_mode: Literal["auto", "fixed"] = "auto"
+    mean_target: float = Field(0.30, ge=0.05, le=0.8)
+    mean_threshold: float = Field(0.05, ge=0.01, le=0.2)
+    max_gain: float = Field(64.0, ge=1.0, le=1000.0)
+    exposure_ms: float = Field(0.0, ge=0.0, le=120000.0)  # 0 = pose courante
+    stack_count: int = Field(1, ge=1, le=10)
+    stretch: bool = False
     save_fits: bool = False
+    video: bool = True
+    video_fps: int = Field(25, ge=5, le=60)
+    cleanup_jpegs: bool = False
+
+
+class AllSkyVideoBody(BaseModel):
+    session_id: str
+    video_fps: int = Field(25, ge=5, le=60)
+    cleanup_jpegs: bool = False
 
 
 @router.post("/video")
@@ -89,10 +106,11 @@ async def start_timelapse(body: TimelapseBody, request: Request) -> JSONResponse
 async def start_allsky(body: AllSkyBody, request: Request) -> JSONResponse:
     if _busy(request):
         return JSONResponse({"error": "acquisition déjà en cours"}, status_code=409)
-    allsky = AllSkySession(request.app.state.camera, interval_s=body.interval_s,
-                           save_jpeg=body.save_jpeg, save_fits=body.save_fits)
-    allsky.controller.mean_target = body.mean_target
-    allsky.session.base_dir = request.app.state.storage.allsky_dir()
+    storage = request.app.state.storage
+    cfg = AllSkyConfig(**{k: v for k, v in body.model_dump().items() if k != "exposure_ms"},
+                       exposure_us=int(body.exposure_ms * 1000))
+    allsky = AllSkySession(request.app.state.camera, cfg, video_dir=storage._dated("videos"))
+    allsky.session.base_dir = storage.allsky_dir()
     request.app.state.recording = allsky
     st = allsky.start()
     return JSONResponse({"started": True, "session_id": st.session_id})
@@ -122,4 +140,28 @@ async def recording_status(request: Request) -> JSONResponse:
         info["frames"] = st.frame_count
     if hasattr(r, "gain"):
         info["gain"] = round(float(r.gain), 1)
+    if isinstance(r, AllSkySession):
+        info["kind"] = "allsky"
+        info["mean"] = None if r.last_mean is None else round(r.last_mean, 3)
+        info["target"] = r.config.mean_target
+        info["video"] = r.video
     return JSONResponse(info)
+
+
+@router.post("/allsky/video")
+async def allsky_video(body: AllSkyVideoBody, request: Request) -> JSONResponse:
+    """Assemble (ou réassemble à une autre cadence) la vidéo d'une session
+    AllSky existante."""
+    import asyncio
+
+    storage = request.app.state.storage
+    d = storage.allsky_dir() / body.session_id
+    if "/" in body.session_id or not d.is_dir():
+        return JSONResponse({"error": "session introuvable"}, status_code=404)
+    out = storage._dated("videos") / f"allsky_{body.session_id}_{body.video_fps}fps.mp4"
+    res = await asyncio.get_event_loop().run_in_executor(
+        None, assemble_video, d, out, body.video_fps, body.cleanup_jpegs)
+    if not res["ok"]:
+        return JSONResponse({"error": res["error"]}, status_code=400)
+    res["path"] = str(out.relative_to(storage.base))
+    return JSONResponse(res)

@@ -13,6 +13,8 @@ Adapté pour mesurer directement un array (pas un fichier).
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -66,37 +68,124 @@ class AllskyMeanController:
         self._history = []
 
 
-class AllSkySession:
-    """Timelapse non surveillé avec auto-gain. Réutilise TimelapseSession ;
-    n'ajoute que la boucle de régulation via le hook before_capture."""
+@dataclass
+class AllSkyConfig:
+    """Options AllSky (reprises de Rpicamera2 : mode gain, cible, tolérance,
+    gain max, empilement, étirement, vidéo FPS, nettoyage des JPEG)."""
+    interval_s: float = 30.0
+    duration_s: float = 0.0          # 0 = jusqu'à l'arrêt
+    gain_mode: str = "auto"          # auto (cible de luminosité) | fixed (gain courant)
+    mean_target: float = 0.30        # luminosité moyenne visée (0-1)
+    mean_threshold: float = 0.05     # tolérance autour de la cible
+    max_gain: float = 64.0
+    exposure_us: int = 0             # 0 = pose courante de la caméra
+    stack_count: int = 1             # images moyennées par image de la séquence (bruit)
+    stretch: bool = False            # étirement auto de chaque image (nuit plus lisible)
+    save_fits: bool = False          # RAW linéaire en plus des JPEG
+    video: bool = True               # assembler un MP4 en fin de séquence
+    video_fps: int = 25
+    cleanup_jpegs: bool = False      # supprimer les JPEG une fois la vidéo réussie
 
-    def __init__(self, camera, interval_s: float = 30.0,
-                 controller: AllskyMeanController | None = None,
-                 save_jpeg: bool = True, save_fits: bool = False):
+
+def _stretch_bgr(img: np.ndarray) -> np.ndarray:
+    """Étirement auto d'une image de nuit (percentiles 0,5-99,8 + gamma 0,6),
+    commun aux trois canaux (couleurs conservées)."""
+    f = img.astype(np.float32)
+    lo, hi = np.percentile(f[::4, ::4], (0.5, 99.8))
+    f = np.clip((f - lo) / max(hi - lo, 1e-6), 0, 1) ** 0.6
+    return (f * 255).astype(np.uint8)
+
+
+def assemble_video(session_dir: Path, out_path: Path, fps: int = 25,
+                   cleanup: bool = False) -> dict:
+    """Vidéo MP4 (H.264, yuv420p : lisible partout) des JPEG d'une session,
+    dans l'ordre des noms (horodatés + index). Supprime les JPEG si demandé
+    ET si la vidéo est bien écrite."""
+    import subprocess
+
+    jpgs = sorted(session_dir.glob("*.jpg"))
+    if len(jpgs) < 2:
+        return {"ok": False, "error": f"{len(jpgs)} image(s) : rien à assembler"}
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(int(fps)),
+           "-pattern_type", "glob", "-i", str(session_dir / "*.jpg"),
+           "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264",
+           "-pix_fmt", "yuv420p", "-crf", "20", str(out_path)]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "ffmpeg : délai dépassé"}
+    if r.returncode != 0 or not out_path.exists():
+        return {"ok": False, "error": (r.stderr or "ffmpeg en échec").strip()[-300:]}
+    removed = 0
+    if cleanup:
+        for j in jpgs:
+            j.unlink(missing_ok=True)
+            removed += 1
+    return {"ok": True, "frames": len(jpgs), "path": str(out_path), "removed_jpegs": removed,
+            "seconds": round(len(jpgs) / max(int(fps), 1), 1)}
+
+
+class AllSkySession:
+    """Timelapse non surveillé : réutilise TimelapseSession et ajoute
+    l'auto-gain, l'empilement de N images, l'étirement et la vidéo finale."""
+
+    def __init__(self, camera, config: AllSkyConfig | None = None, video_dir: Path | None = None):
         self.camera = camera
-        self.controller = controller or AllskyMeanController()
-        self._gain = getattr(camera, "_last_gain", self.controller.min_gain)
-        cfg = TimelapseConfig(interval_s=interval_s, save_jpeg=save_jpeg, save_fits=save_fits)
-        self.session = TimelapseSession(camera, cfg)
+        self.config = cfg = config or AllSkyConfig()
+        self.controller = AllskyMeanController(mean_target=cfg.mean_target,
+                                               mean_threshold=cfg.mean_threshold,
+                                               max_gain=min(cfg.max_gain, camera.profile.gain_max))
+        self._gain = float(getattr(camera, "gain", 1.0))
+        tl = TimelapseConfig(interval_s=cfg.interval_s, duration_s=cfg.duration_s,
+                             save_jpeg=True, save_fits=cfg.save_fits)
+        self.session = TimelapseSession(camera, tl)
         self.session.before_capture = self._adjust_gain
-        self._last_mean: float | None = None
+        self.session.jpeg_provider = self._make_jpeg
+        self.session.on_finish = self._finish
+        self.video_dir = video_dir
+        self.video: dict | None = None    # état de l'assemblage vidéo
+        self.last_mean: float | None = None
 
     def _adjust_gain(self, session: TimelapseSession) -> None:
-        # Mesure sur la dernière frame capturée (saute la 1re : pas encore d'image)
-        if self._last_mean is not None:
-            new_gain = self.controller.update(self._gain, self._last_mean)
-            if abs(new_gain - self._gain) > 1e-3:
-                self.camera.set_gain(new_gain)
-                self._gain = new_gain
-                log.debug("[AllSky] gain → %.1f (moyenne %.3f, cible %.2f)",
-                          new_gain, self._last_mean, self.controller.mean_target)
-        # Mesure la frame courante pour le prochain cycle
-        jpeg = self.camera.capture_preview_jpeg(60)
-        arr = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_GRAYSCALE)
-        self._last_mean = self.controller.measure_mean(arr)
+        if self.config.gain_mode != "auto" or self.last_mean is None:
+            return
+        new_gain = self.controller.update(self._gain, self.last_mean)
+        if abs(new_gain - self._gain) > 1e-3:
+            self.camera.set_gain(new_gain)
+            self._gain = new_gain
+            log.debug("[AllSky] gain → %.1f (moyenne %.3f, cible %.2f)",
+                      new_gain, self.last_mean, self.controller.mean_target)
+
+    def _make_jpeg(self) -> bytes:
+        """N images ISP moyennées → mesure de luminosité (avant étirement,
+        pour la régulation) → étirement éventuel → JPEG."""
+        n = max(1, int(self.config.stack_count))
+        acc = None
+        for _ in range(n):
+            f = self.camera.capture_frame().astype(np.float32)
+            acc = f if acc is None else acc + f
+        img = np.clip(acc / n, 0, 255).astype(np.uint8)
+        self.last_mean = self.controller.measure_mean(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
+        if self.config.stretch:
+            img = _stretch_bgr(img)
+        ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, self.session.config.jpeg_quality])
+        return buf.tobytes()
+
+    def _finish(self, session: TimelapseSession) -> None:
+        if not self.config.video or self.video_dir is None:
+            return
+        sid = session.state.session_id
+        self.video = {"running": True}
+        out = self.video_dir / f"allsky_{sid}.mp4"
+        self.video = {"running": False, **assemble_video(Path(session.state.session_dir), out,
+                                                          self.config.video_fps, self.config.cleanup_jpegs)}
+        log.info("[AllSky] vidéo : %s", self.video)
 
     def start(self):
         self.controller.reset()
+        if self.config.exposure_us:
+            self.camera.set_exposure_us(self.config.exposure_us)
         return self.session.start()
 
     def stop(self) -> None:

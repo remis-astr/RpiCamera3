@@ -190,3 +190,12 @@ p.pa-note { padding-left: 0; }
 .pk-item .pk-meta { color: var(--dim); font-size: 0.75rem; white-space: nowrap; }
 .picker-foot { justify-content: space-between; }
 #picker-info { font-size: 0.8rem; color: var(--dim); }
+
+/* Options AllSky */
+#as-opts summary { cursor: pointer; color: var(--accent); font-size: 0.85rem; padding: 0.2rem 0; }
+.as-grid { display: flex; flex-direction: column; gap: 0.25rem; margin-top: 0.4rem; }
+.as-grid label, .as-redo label { font-size: 0.8rem; }
+.as-grid input[type=number] { width: 4.5rem; background: #000; color: var(--fg); border: 1px solid #333; border-radius: 0.3rem; padding: 0.25rem; }
+.as-grid select, #as-session { background: #000; color: var(--fg); border: 1px solid #333; border-radius: 0.3rem; padding: 0.25rem; }
+.as-redo { display: flex; flex-direction: column; gap: 0.3rem; margin-top: 0.6rem; border-top: 1px solid #333; padding-top: 0.4rem; }
+#as-session { width: 100%; }

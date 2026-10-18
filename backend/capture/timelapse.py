@@ -56,8 +56,12 @@ class TimelapseSession:
         self.base_dir = base_dir
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
-        # Hook optionnel appelé avant chaque capture (AllSky : ajuste le gain)
+        # Hooks optionnels (AllSky) : avant chaque capture (ajuste le gain),
+        # fournisseur du JPEG (empilement/étirement au lieu de la preview
+        # brute), et fin de session (assemblage de la vidéo).
         self.before_capture = None
+        self.jpeg_provider = None
+        self.on_finish = None
         self.state: TimelapseState | None = None
 
     def start(self) -> TimelapseState:
@@ -102,12 +106,18 @@ class TimelapseSession:
         finally:
             self.state.running = False
             log.info("Timelapse terminé: %d frames → %s", self.state.frame_count, session_dir)
+            if self.on_finish is not None:
+                try:
+                    self.on_finish(self)
+                except Exception:
+                    log.exception("on_finish hook a échoué")
 
     def _capture_one(self, session_dir: Path) -> None:
         idx = self.state.frame_count
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         if self.config.save_jpeg:
-            jpeg = self.camera.capture_preview_jpeg(self.config.jpeg_quality)
+            jpeg = (self.jpeg_provider() if self.jpeg_provider is not None
+                    else self.camera.capture_preview_jpeg(self.config.jpeg_quality))
             p = session_dir / f"{stamp}_{idx:05d}.jpg"
             p.write_bytes(jpeg)
             self.state.last_jpeg_path = str(p)
