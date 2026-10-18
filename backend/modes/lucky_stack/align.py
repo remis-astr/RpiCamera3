@@ -52,10 +52,16 @@ def _parabolic(res: np.ndarray, gx: int, gy: int, peak: float) -> tuple[float, f
 
 
 def align_cv2(ref: np.ndarray, frame: np.ndarray, ap_x: np.ndarray, ap_y: np.ndarray,
-              patch_size: int, search_radius: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+              patch_size: int, search_radius: int,
+              offset: tuple[int, int] = (0, 0)) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Alignement multi-points via cv2.matchTemplate. ref/frame float32 même
     forme ; ap_x/ap_y positions. Retourne (dx, dy, quality) float32, décalage
-    frame→ref. quality=0 si la fenêtre de recherche déborde du cadre."""
+    frame→ref. quality=0 si la fenêtre de recherche déborde du cadre.
+
+    `offset` (ox, oy) : décalage global prédit de la frame (recentrage sur le
+    disque, voir engine.disc_center) — la fenêtre est centrée sur ap+offset,
+    le rayon ne couvre plus que la turbulence, pas la dérive du suivi."""
+    ox, oy = int(offset[0]), int(offset[1])
     half = patch_size // 2
     win = patch_size + 2 * search_radius
     h, w = frame.shape
@@ -69,7 +75,7 @@ def align_cv2(ref: np.ndarray, frame: np.ndarray, ap_x: np.ndarray, ap_y: np.nda
 
     for k in range(n):
         ax, ay = int(ap_x[k]), int(ap_y[k])
-        x0, y0 = ax - half - search_radius, ay - half - search_radius
+        x0, y0 = ax + ox - half - search_radius, ay + oy - half - search_radius
         if x0 < 0 or y0 < 0 or x0 + win > w or y0 + win > h:
             continue
         tmpl = ref32[ay - half:ay - half + patch_size, ax - half:ax - half + patch_size]
@@ -77,15 +83,19 @@ def align_cv2(ref: np.ndarray, frame: np.ndarray, ap_x: np.ndarray, ap_y: np.nda
         res = cv2.matchTemplate(search, tmpl, cv2.TM_CCOEFF_NORMED)
         _, peak, _, (gx, gy) = cv2.minMaxLoc(res)
         sdx, sdy = _parabolic(res, gx, gy, peak)
-        dx[k] = (gx - search_radius) + sdx
-        dy[k] = (gy - search_radius) + sdy
+        dx[k] = (gx - search_radius) + sdx + ox
+        dy[k] = (gy - search_radius) + sdy + oy
         quality[k] = peak
     return dx, dy, quality
 
 
 def align_halide(ref: np.ndarray, frame: np.ndarray, ap_x: np.ndarray, ap_y: np.ndarray,
-                 patch_size: int, search_radius: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Alignement multi-points via le pipeline Halide ncc_align."""
+                 patch_size: int, search_radius: int,
+                 offset: tuple[int, int] = (0, 0)) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Alignement multi-points via le pipeline Halide ncc_align (sans
+    décalage prédit : le pipeline ne le prend pas, repli sur cv2 sinon)."""
+    if offset != (0, 0):
+        return align_cv2(ref, frame, ap_x, ap_y, patch_size, search_radius, offset)
     return hb.ncc_align(ref, frame, ap_x, ap_y, patch_size, search_radius)
 
 

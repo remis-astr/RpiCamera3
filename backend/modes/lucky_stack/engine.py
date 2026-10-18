@@ -55,6 +55,24 @@ def estimate_black_level(raw_u16: np.ndarray, bl_scale: float = 16.0,
     return tuple(out)
 
 
+def disc_center(g1: np.ndarray) -> tuple[float, float] | None:
+    """Barycentre du disque planétaire (plan vert, demi-résolution) : pixels
+    > 30 % du max après lissage — comme le recentrage de Multicam
+    (stacker.js). None si le disque touche le bord (barycentre faussé) ou
+    s'il n'y a pas de disque net (Lune/Soleil en gros plan)."""
+    small = cv2.GaussianBlur(g1, (0, 0), 2.0)
+    peak = float(small.max())
+    if peak <= 0:
+        return None
+    mask = small > 0.3 * peak
+    if mask[0, :].any() or mask[-1, :].any() or mask[:, 0].any() or mask[:, -1].any():
+        return None
+    m = cv2.moments(mask.astype(np.uint8), binaryImage=True)
+    if m["m00"] < 64:
+        return None
+    return m["m10"] / m["m00"], m["m01"] / m["m00"]
+
+
 @dataclass
 class StackResult:
     rgb: np.ndarray             # float32 (H,W,3) [0,65535]
@@ -70,6 +88,7 @@ class _PoolEntry:
     counter: int
     bayer_bl: np.ndarray = field(repr=False)   # float32, BL-soustrait, espace CSI-2 x16
     g1: np.ndarray = field(repr=False)
+    center: tuple[float, float] | None = None   # barycentre du disque (plan G1)
 
     def __lt__(self, other: "_PoolEntry") -> bool:
         return self.score < other.score
@@ -127,7 +146,7 @@ class LuckyStackRawEngine:
 
         with self._lock:
             self.tested += 1
-            entry = _PoolEntry(score, self._counter, bayer_bl, g1)
+            entry = _PoolEntry(score, self._counter, bayer_bl, g1, disc_center(g1))
             if len(self._heap) < self.buffer_size:
                 heapq.heappush(self._heap, entry)
                 self._counter += 1
@@ -191,8 +210,15 @@ class LuckyStackRawEngine:
                 dy = np.zeros(n_aps, dtype=np.float32)
                 quality = np.ones(n_aps, dtype=np.float32)
             else:
+                # Recentrage : la dérive du suivi est prédite par le
+                # barycentre du disque, les AP ne cherchent que la turbulence
+                # autour (sinon une dérive > rayon de recherche était perdue).
+                offset = (0, 0)
+                if ref.center is not None and entry.center is not None:
+                    offset = (int(round(entry.center[0] - ref.center[0])),
+                              int(round(entry.center[1] - ref.center[1])))
                 dx, dy, quality = self._align(ref.g1, entry.g1, ap_x, ap_y,
-                                               self.patch_size, self.search_radius)
+                                               self.patch_size, self.search_radius, offset)
 
             field_builder.precompute(h2, w2, positions, quality, self.min_ap_quality)
             map_x, map_y = field_builder.build_remap(h2, w2, positions, dx, dy, quality,
