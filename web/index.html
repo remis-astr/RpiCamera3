@@ -18,6 +18,7 @@
     <button class="tab mode-tab" data-view="jsk">JSK</button>
     <button class="tab mode-tab" data-view="galaxy">Galaxy</button>
     <button class="tab mode-tab" data-view="collim">Collim</button>
+    <button class="tab mode-tab" data-view="polar">Polar</button>
   </nav>
   <button id="night-toggle" title="Mode nuit">🌙</button>
 </header>
@@ -316,6 +317,108 @@
         <input type="range" id="cl-exp" min="1" max="1000" step="1" value="20">
       </div>
       <p id="cl-status"></p>
+    </aside>
+  </section>
+  <!-- Vue Mise en station (table équatoriale) -->
+  <section class="view" id="view-polar">
+    <div class="preview-col">
+      <div id="pa-wrap">
+        <img id="pa-image" alt="Image de résolution">
+        <svg id="pa-chart" viewBox="-100 -100 200 200" style="display:none"></svg>
+      </div>
+    </div>
+    <aside class="controls">
+      <div class="ctrl pa-steps" id="pa-steps">
+        <span data-p="setup">Réglages</span><span data-p="capturing">Poses</span>
+        <span data-p="result">Résultat</span><span data-p="live">Réglage IMU</span>
+      </div>
+
+      <!-- SETUP -->
+      <div class="pa-panel" data-panel="setup">
+        <fieldset class="rec">
+          <legend>Lieu</legend>
+          <label>Latitude <input type="number" id="pa-lat" step="0.001"> °N</label>
+          <label>Longitude <input type="number" id="pa-lon" step="0.001"> °E</label>
+          <p class="pa-note" id="pa-clock"></p>
+        </fieldset>
+        <fieldset class="rec">
+          <legend>Caméra de résolution</legend>
+          <select id="pa-source">
+            <option value="minicam">MiniCam (champ large)</option>
+            <option value="camera">Caméra principale</option>
+          </select>
+          <label>Focale <input type="number" id="pa-focal" step="1"> mm</label>
+          <label>Pixel <input type="number" id="pa-pixel" step="0.01"> µm</label>
+          <label>Étoiles max <input type="number" id="pa-stars" step="10"></label>
+          <p class="pa-note" id="pa-optics"></p>
+        </fieldset>
+        <div class="ctrl">
+          <label>Nombre de poses</label>
+          <div class="actions" id="pa-n">
+            <button class="btn" data-n="3">3</button><button class="btn" data-n="4">4</button>
+            <button class="btn" data-n="5">5</button><button class="btn" data-n="6">6</button>
+          </div>
+          <p class="pa-note" id="pa-n-note"></p>
+        </div>
+        <ol class="pa-note">
+          <li>Pointez une étoile brillante près du méridien et de l'équateur céleste.</li>
+          <li>Bloquez le tube : il ne doit plus bouger pendant tout le cycle.</li>
+          <li>Ramenez la table en début de course, puis Commencer.</li>
+        </ol>
+        <button class="btn pa-main" id="pa-start">Commencer</button>
+      </div>
+
+      <!-- CAPTURING / VERIFY -->
+      <div class="pa-panel" data-panel="capturing">
+        <div class="ctrl">
+          <strong id="pa-cap-title"></strong>
+          <div class="pa-bar"><div id="pa-cap-bar"></div></div>
+          <p id="pa-cap-instr"></p>
+          <p class="pa-note" id="pa-cap-solve"></p>
+          <ul class="pa-note" id="pa-cap-list"></ul>
+        </div>
+        <button class="btn pa-main" id="pa-capture">Capturer</button>
+        <button class="btn stop" id="pa-cancel">Annuler</button>
+      </div>
+
+      <!-- RESULT -->
+      <div class="pa-panel" data-panel="result">
+        <div class="ctrl pa-total"><span>Erreur totale</span><strong id="pa-total"></strong></div>
+        <div class="ctrl">
+          <div class="pa-row"><span>Altitude</span><strong id="pa-dalt"></strong></div>
+          <p id="pa-alt-hint"></p>
+          <div class="pa-row"><span>Azimut</span><strong id="pa-daz"></strong></div>
+          <p id="pa-az-hint"></p>
+          <p class="pa-note" id="pa-res-note"></p>
+        </div>
+        <button class="btn pa-main" id="pa-live">Réglage en direct (IMU)</button>
+        <div class="actions">
+          <button class="btn" id="pa-verify">Vérifier</button>
+          <button class="btn" id="pa-again">Nouveau cycle</button>
+          <button class="btn" id="pa-setup">Réglages</button>
+        </div>
+      </div>
+
+      <!-- LIVE -->
+      <div class="pa-panel" data-panel="live">
+        <p class="pa-note" id="pa-live-imu"></p>
+        <div class="ctrl">
+          <div class="pa-row"><span>Altitude</span><strong id="pa-l-alt"></strong></div>
+          <div class="pa-gauge"><i></i><b id="pa-g-alt"></b></div>
+          <p id="pa-l-alt-hint"></p>
+        </div>
+        <div class="ctrl">
+          <div class="pa-row"><span>Azimut</span><strong id="pa-l-az"></strong></div>
+          <div class="pa-gauge"><i></i><b id="pa-g-az"></b></div>
+          <p id="pa-l-az-hint"></p>
+        </div>
+        <p class="pa-note">Le gyroscope dérive : l'azimut reste fiable environ 90 s. Vérifiez ensuite par un nouveau cycle de poses.</p>
+        <div class="actions">
+          <button class="btn" id="pa-l-verify">Vérifier</button>
+          <button class="btn" id="pa-l-back">Résultat</button>
+        </div>
+      </div>
+      <p id="pa-status"></p>
     </aside>
   </section>
 </main>

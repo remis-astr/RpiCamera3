@@ -14,6 +14,7 @@ function showView(view) {
   if (view === "jsk") loadSerFiles("jsk-serfile");
   if (view === "galaxy") { loadGalaxyFiles(); galaxySync(); }
   if (view === "collim") { loadCollimFiles(); collimRefresh(true); }
+  if (view === "polar") polarOpen();
 }
 
 document.querySelectorAll(".tab").forEach((tab) => {
@@ -584,6 +585,184 @@ async function loadCollimFiles() {
   } catch (e) {}
   sel.value = cur;
 }
+
+// ── Mise en station (table équatoriale) ────────────────────────────────
+let paState = null;
+let paImgTimer = null;
+const paPhase = (p) => (p === "verify" ? "capturing" : p.startsWith("live") ? "live" : p);
+const paCls = (am) => (Math.abs(am) < 5 ? "pa-ok" : Math.abs(am) < 15 ? "pa-warn" : "pa-bad");
+const paFmt = (am) => {
+  const a = Math.abs(am), sg = am >= 0 ? "+" : "−";
+  return a < 1 ? `${sg}${Math.round(a * 60)}"` : a < 60 ? `${sg}${a.toFixed(1)}'` : `${sg}${(a / 60).toFixed(2)}°`;
+};
+async function polarPost(path, body) {
+  const r = await api("/api/polar/" + path, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}),
+  });
+  if (r.error) $("pa-status").textContent = "⚠ " + r.error;
+  else if (r.detail) $("pa-status").textContent = "⚠ valeur refusée";
+  return r;
+}
+async function polarOpen() {
+  // L'heure du navigateur (téléphone) sert de référence : le calcul dépend
+  // du temps sidéral et le Pi n'a pas forcément de NTP sur le terrain.
+  await polarPost("clock", { utc_ms: Date.now() });
+  const s = await api("/api/polar/status");
+  paFillSettings(s.settings);
+  polarRender(s);
+}
+function paFillSettings(st) {
+  $("pa-lat").value = st.lat; $("pa-lon").value = st.lon; $("pa-source").value = st.source;
+  const pre = st.source === "camera" ? "camera" : "minicam";
+  $("pa-focal").value = st[pre + "_focal_mm"]; $("pa-pixel").value = st[pre + "_pixel_um"];
+  $("pa-stars").value = st[pre + "_max_stars"];
+  document.querySelectorAll("#pa-n .btn").forEach((b) => b.classList.toggle("on", +b.dataset.n === st.n_captures));
+  $("pa-n-note").textContent = st.n_captures === 3 ? "Mode rapide — solution exacte 3 points"
+    : `Mode précision — ajustement moindres carrés sur ${st.n_captures} poses`;
+}
+function paSettingsBody() {
+  const pre = $("pa-source").value === "camera" ? "camera" : "minicam";
+  return { lat: parseFloat($("pa-lat").value), lon: parseFloat($("pa-lon").value), source: $("pa-source").value,
+    [pre + "_focal_mm"]: parseFloat($("pa-focal").value), [pre + "_pixel_um"]: parseFloat($("pa-pixel").value),
+    [pre + "_max_stars"]: parseInt($("pa-stars").value) };
+}
+["pa-lat", "pa-lon", "pa-focal", "pa-pixel", "pa-stars"].forEach((id) =>
+  $(id).addEventListener("change", async () => { const r = await polarPost("settings", paSettingsBody()); if (r.settings) paFillSettings(r.settings); }));
+$("pa-source").addEventListener("change", async () => {
+  const r = await polarPost("settings", { source: $("pa-source").value });
+  if (r.settings) paFillSettings(r.settings);
+  paSourceImage(true);
+});
+document.querySelectorAll("#pa-n .btn").forEach((b) => b.addEventListener("click", async () => {
+  const r = await polarPost("settings", { n_captures: +b.dataset.n }); if (r.settings) paFillSettings(r.settings);
+}));
+$("pa-start").addEventListener("click", () => polarPost("start").then(polarRefresh));
+$("pa-capture").addEventListener("click", () => polarPost("capture").then(polarRefresh));
+$("pa-cancel").addEventListener("click", () => polarPost("cancel").then(polarRefresh));
+$("pa-again").addEventListener("click", () => polarPost("start").then(polarRefresh));
+$("pa-verify").addEventListener("click", () => polarPost("verify").then(polarRefresh));
+$("pa-l-verify").addEventListener("click", () => polarPost("verify").then(polarRefresh));
+$("pa-setup").addEventListener("click", () => polarPost("phase", { phase: "setup" }).then(polarRefresh));
+$("pa-live").addEventListener("click", () => polarPost("phase", { phase: "live" }).then(polarRefresh));
+$("pa-l-back").addEventListener("click", () => polarPost("phase", { phase: "result" }).then(polarRefresh));
+
+// Image de la source de résolution (pendant réglages et poses)
+$("pa-image").addEventListener("error", () => {
+  $("pa-image").style.visibility = "hidden";
+  $("pa-status").textContent = $("pa-source").value === "camera"
+    ? "Pas d'image de la caméra principale" : "MiniCam injoignable (vérifier minicam.address)";
+});
+$("pa-image").addEventListener("load", () => {
+  $("pa-image").style.visibility = "";
+  if ($("pa-status").textContent.includes("injoignable") || $("pa-status").textContent.startsWith("Pas d'image")) $("pa-status").textContent = "";
+});
+function paSourceImage(on) {
+  const img = $("pa-image");
+  if (paImgTimer) { clearInterval(paImgTimer); paImgTimer = null; }
+  if (!on) { if (img.getAttribute("src")) img.removeAttribute("src"); return; }
+  if ($("pa-source").value === "camera") { img.src = "/preview.mjpeg"; return; }
+  const tick = () => { img.src = "/api/minicam/finder_frame.jpg?t=" + Date.now(); };
+  tick(); paImgTimer = setInterval(tick, 1000);
+}
+
+// Carte du pôle : N en haut, E à gauche (vue du ciel), échelle en minutes d'arc
+function drawPolarChart(s) {
+  const svg = $("pa-chart");
+  const r = s.result;
+  const full = r && r.total_error_arcmin > 45 ? 90 : 60;
+  const sc = 90 / full, lat = (s.settings.lat * Math.PI) / 180;
+  const pos = (res) => [-res.delta_az_arcmin * Math.cos(lat) * sc, -res.delta_alt_arcmin * sc];
+  const el = [];
+  for (const am of [5, 15, 30, 60, 90]) {
+    if (am > full) break;
+    el.push(`<circle r="${am * sc}" fill="none" stroke="#345" stroke-width="0.6"/>`,
+      `<text x="${am * sc * 0.71 + 1}" y="${-am * sc * 0.71}" font-size="5" fill="#567">${am}'</text>`);
+  }
+  el.push(`<text x="0" y="-92" font-size="7" fill="#678" text-anchor="middle">N</text>`,
+    `<text x="0" y="97" font-size="7" fill="#678" text-anchor="middle">S</text>`,
+    `<text x="-95" y="2" font-size="7" fill="#678">E</text>`, `<text x="89" y="2" font-size="7" fill="#678">O</text>`);
+  // Polaris tourne autour du pôle (angle horaire)
+  const ha = (s.polaris.ha_deg * Math.PI) / 180, rho = s.polaris.rho_arcmin * sc;
+  el.push(`<circle r="${rho}" fill="none" stroke="#a83" stroke-width="0.5" stroke-dasharray="2 2"/>`);
+  if (rho < 95) el.push(`<circle cx="${rho * Math.sin(ha)}" cy="${-rho * Math.cos(ha)}" r="2.5" fill="#fd5"/>`,
+    `<text x="${rho * Math.sin(ha) + 4}" y="${-rho * Math.cos(ha) + 2}" font-size="5" fill="#fd5">Polaris</text>`);
+  el.push(`<path d="M-6 0H6M0-6V6" stroke="#cdf" stroke-width="1"/>`);   // pôle céleste
+  for (const h of s.history || []) { const [x, y] = pos(h); el.push(`<circle cx="${x}" cy="${y}" r="2" fill="#566"/>`); }
+  if (r) {
+    const [x, y] = pos(r);
+    const col = r.total_error_arcmin < 5 ? "#4c6" : r.total_error_arcmin < 15 ? "#e93" : "#e55";
+    const cx = Math.max(-95, Math.min(95, x)), cy = Math.max(-95, Math.min(95, y));
+    el.push(`<line x1="${cx}" y1="${cy}" x2="0" y2="0" stroke="${col}" stroke-width="0.8" stroke-dasharray="3 2"/>`,
+      `<circle cx="${cx}" cy="${cy}" r="3.5" fill="${col}"/>`,
+      `<text x="${cx + 5}" y="${cy - 4}" font-size="6" fill="${col}">axe table</text>`);
+  }
+  svg.innerHTML = el.join("");
+}
+
+function paGauge(id, am) {
+  const f = Math.max(-1, Math.min(1, am / 20));   // ±20' pleine échelle
+  $(id).style.left = `${50 + f * 50}%`;
+}
+
+function polarRender(s) {
+  paState = s;
+  const ph = paPhase(s.phase);
+  document.querySelectorAll(".pa-panel").forEach((p) => p.classList.toggle("on", p.dataset.panel === ph));
+  document.querySelectorAll("#pa-steps span").forEach((e) => e.classList.toggle("on", e.dataset.p === ph));
+  const chart = ph === "result" || ph === "live";
+  // display plutôt que l'attribut hidden, sans effet sur un <svg>
+  $("pa-chart").style.display = chart ? "" : "none";
+  $("pa-image").style.display = chart ? "none" : "";
+  if (chart) { paSourceImage(false); drawPolarChart(s); }
+  else if (!paImgTimer && !($("pa-image").getAttribute("src") || "").includes("mjpeg")) paSourceImage(true);
+  $("pa-clock").textContent = `Heure de calcul ${s.clock.utc.replace("T", " ").slice(0, 19)} UTC` +
+    (Math.abs(s.clock.offset_s) > 2 ? ` (recalée de ${s.clock.offset_s} s sur ce navigateur)` : "");
+  $("pa-optics").textContent = `${s.optics.scale_arcsec}"/px (pixel effectif ${s.optics.pixel_um} µm)`;
+
+  if (ph === "capturing") {
+    const verb = s.is_verify ? "Vérification" : "Pose";
+    $("pa-cap-title").textContent = `${verb} ${Math.min(s.done + 1, s.n_captures)} / ${s.n_captures}`;
+    $("pa-cap-bar").style.width = `${(100 * s.done) / s.n_captures}%`;
+    $("pa-cap-instr").textContent = s.done === 0 ? "Table en début de course, tube bloqué."
+      : `Faites tourner la table d'environ ${s.step_deg}° puis capturez.`;
+    $("pa-cap-solve").textContent = s.solving ? "Résolution ASTAP en cours…"
+      : s.error ? "⚠ " + s.error
+      : s.last_solve && s.last_solve.success ? `Dernière résolution en ${s.last_solve.elapsed_s.toFixed(1)} s (champ ${s.last_solve.field_w_deg.toFixed(2)}°)` : "";
+    $("pa-cap-list").innerHTML = s.captures.map((c, i) =>
+      `<li>#${i + 1} RA ${c.ra.toFixed(3)}° Déc ${c.dec.toFixed(3)}°${c.imu ? " · IMU" : ""}</li>`).join("");
+    $("pa-capture").disabled = s.solving;
+  }
+  if (ph === "result" && s.result) {
+    const r = s.result;
+    $("pa-total").textContent = `${r.total_error_arcmin.toFixed(1)}'`;
+    $("pa-total").className = paCls(r.total_error_arcmin);
+    $("pa-dalt").textContent = paFmt(r.delta_alt_arcmin); $("pa-dalt").className = paCls(r.delta_alt_arcmin);
+    $("pa-daz").textContent = paFmt(r.delta_az_arcmin); $("pa-daz").className = paCls(r.delta_az_arcmin);
+    $("pa-alt-hint").textContent = Math.abs(r.delta_alt_arcmin) < 1 ? "✓ OK" : r.alt_hint;
+    $("pa-az-hint").textContent = Math.abs(r.delta_az_arcmin) < 1 ? "✓ OK" : r.az_hint;
+    $("pa-res-note").textContent = `${r.n_captures} poses` + (r.residual_rms_arcsec != null ? ` · résidu ${r.residual_rms_arcsec.toFixed(0)}"` : "") +
+      (r.outliers_indices && r.outliers_indices.length ? ` · poses douteuses : ${r.outliers_indices.map((i) => "#" + (i + 1)).join(", ")}` : "");
+    $("pa-live").disabled = !s.imu.has_target;
+    $("pa-live").title = s.imu.has_target ? "" : "Pas d'IMU MiniCam pendant les poses";
+  }
+  if (ph === "live") {
+    $("pa-live-imu").textContent = s.imu.connected ? "IMU MiniCam connectée" : "⚠ IMU MiniCam non connectée";
+    const l = s.live;
+    for (const [k, id, hint] of [["delta_alt_arcmin", "alt", (v) => (v > 0 ? "↓ Baisser côté Nord" : "↑ Lever côté Nord")],
+                                  ["delta_az_arcmin", "az", (v) => (v > 0 ? "← Vers l'Ouest" : "→ Vers l'Est")]]) {
+      const v = l ? l[k] : null;
+      $(`pa-l-${id}`).textContent = v == null ? "—" : paFmt(v);
+      $(`pa-l-${id}`).className = v == null ? "" : paCls(v);
+      $(`pa-l-${id}-hint`).textContent = v == null ? "" : Math.abs(v) < 1 ? "✓ OK — écart < 1'" : hint(v);
+      if (v != null) paGauge(`pa-g-${id}`, v);
+    }
+  }
+}
+async function polarRefresh() {
+  if (!$("view-polar").classList.contains("active")) { paSourceImage(false); return; }
+  try { polarRender(await api("/api/polar/status")); } catch (e) {}
+}
+setInterval(polarRefresh, 700);
 
 // ── MiniCam : finder inline + lien ──────────────────────────────────────
 let minicamTimer = null;

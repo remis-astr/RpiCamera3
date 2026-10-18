@@ -4,3 +4,4 @@ pydantic
 numpy
 Pillow
 tomli; python_version < "3.11"
+websocket-client>=1.6  # IMU MiniCam (Polar Align)

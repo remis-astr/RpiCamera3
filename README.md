@@ -78,7 +78,7 @@ backend/
     jsk_live/           # ✅ HDR single-frame + débruitage (chemin Halide)
     galaxy/             # ✅ Frangi/LoG/USM + contrôleur post-traitement (Live/fichier)
     collimation/        # ✅ détection cercles Newton + contrôleur sur la preview
-    minicam/            # intégration (relais finder) + polar_align.py (✅ core)
+    minicam/            # relais finder + mise en station (polar_align, ASTAP, IMU)
   capture/             # acquisition de base, transverse aux modes
     fits_writer.py      # ✅ écriture FITS (repris de Multicam)
     ser.py               # ✅ lecture/écriture SER (rejeu vidéos planétaires)
@@ -115,7 +115,7 @@ routes → page web dédiée pilotable).
 | JSK Live | ✅ | ✅ | RAW12 réel : chemins Halide 32-61ms, ≈ numpy |
 | Galaxy | ✅ | ✅ | via l'API : stack PNG 1080p filtré en 1.3 s, FITS 16-bit 0.4 s ; suivi du stack Live |
 | Collimation | ✅ | ✅ | image Newton synthétique via l'UI : 4 cercles à ≤5 px, score cohérent ; preview réelle ~7 i/s |
-| MiniCam | intégration + polar align core | relais ✅ | relais testé vs M8S réel ; polar align exact |
+| MiniCam | relais finder + mise en station | ✅ | relais testé vs M8S réel ; mise en station : table simulée → écart retrouvé à 0.00', ASTAP réel (indice → 0,75 s) ; pas encore testée sous le ciel |
 
 Patron de branchement (Lucky/Live) : `modes/<mode>/controller.py` (live +
 rejeu fichier, pause preview pendant la capture) → `api/routes_<mode>.py`
@@ -145,8 +145,8 @@ réglable à chaud (thread qui ne retraite qu'au changement), comparaison avant/
 
 ## Pas encore fait
 
-- **Polar Align** : cœur validé ; manque l'UI web (ancienne en Pygame) et le
-  plate-solving ASTAP qui fournit les captures.
+- **Mise en station sous le ciel** : onglet Polar complet (poses → ASTAP → axe →
+  réglage IMU en direct) mais validé seulement sur table simulée et faux MiniCam.
 - **Stretch réglable dans Lucky et Galaxy** : le module `backend/processing/stretch.py`
   (gamma/asinh/GHS, LUT) est branché avec curseurs dans Live Stack seulement ;
   Lucky garde l'étirement fixe percentile+gamma, Galaxy suit celui du Live.

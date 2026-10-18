@@ -25,6 +25,7 @@ from backend.api.routes_live import router as live_router
 from backend.api.routes_lucky import router as lucky_router
 from backend.api.routes_minicam import router as minicam_router
 from backend.api.routes_recording import router as recording_router
+from backend.api.routes_polar import router as polar_router
 from backend.api.routes_preview import router as preview_router, start_preview_loop, stop_preview_loop
 from backend.api.routes_raw_stream import router as raw_router
 from backend.api.routes_static import router as static_router
@@ -70,6 +71,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     collimation = getattr(app.state, "collimation", None)
     if collimation is not None:
         collimation.stop()
+    polar = getattr(app.state, "polar", None)
+    if polar is not None:
+        polar.shutdown()
     camera.close()
 
 
@@ -100,6 +104,7 @@ def create_app() -> FastAPI:
     app.include_router(jsk_router)
     app.include_router(galaxy_router)
     app.include_router(collimation_router)
+    app.include_router(polar_router)
     app.include_router(raw_router)
     app.mount("/static", StaticFiles(directory=str(WEB_DIR / "static")), name="static")
     return app
