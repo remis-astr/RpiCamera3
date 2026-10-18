@@ -169,3 +169,5 @@ p.pa-note { padding-left: 0; }
 .net-big { font-size: 1.3rem; margin: 0.2rem 0; color: var(--accent); }
 #net-profile { width: 100%; background: #000; color: var(--fg); border: 1px solid #333; border-radius: 0.3rem; padding: 0.4rem; margin-bottom: 0.4rem; }
 #net-status { font-size: 0.85rem; color: var(--accent); }
+#net-band { flex-direction: column; gap: 0.2rem; margin: 0.3rem 0 0.5rem; }
+.net-band { font-size: 0.9rem; color: var(--fg) !important; }

@@ -452,13 +452,17 @@
         <p class="pa-note" id="net-detail"></p>
       </div>
       <div class="ctrl">
-        <label>Mode terrain : point d'accès</label>
+        <label>Mode distant : point d'accès</label>
         <p class="pa-note" id="net-ap"></p>
+        <div class="actions" id="net-band">
+          <label class="net-band"><input type="radio" name="net-band" value="bg"> 2,4 GHz <span class="pa-note">— MiniCam possible</span></label>
+          <label class="net-band"><input type="radio" name="net-band" value="a"> 5 GHz <span class="pa-note">— débit plus élevé, sans MiniCam</span></label>
+        </div>
         <button class="btn pa-main" id="net-hotspot">Activer le point d'accès</button>
-        <p class="pa-note">Coupe le Wi-Fi maison du Pi ; l'Ethernet et l'écran local restent actifs. Le téléphone se connecte ensuite au réseau du point d'accès.</p>
+        <p class="pa-note">Coupe le Wi-Fi maison du Pi ; l'Ethernet et l'écran local restent actifs. Le téléphone se connecte ensuite au réseau du point d'accès. Au redémarrage, le Pi revient toujours sur le Wi-Fi maison.</p>
       </div>
       <div class="ctrl">
-        <label>Mode maison : Wi-Fi connu</label>
+        <label>Mode local : Wi-Fi de la maison</label>
         <select id="net-profile"><option value="">Le meilleur réseau visible</option></select>
         <button class="btn pa-main" id="net-client">Revenir au Wi-Fi</button>
       </div>

@@ -25,6 +25,12 @@ document.querySelectorAll(".tab").forEach((tab) => {
   });
 });
 
+// ── Heure : sur le terrain (point d'accès, pas d'Internet) le Pi n'a pas de
+// NTP ; la page lui passe l'heure du navigateur (réglée seulement si l'écart
+// dépasse 5 s — route /system/time, comme les pages Multicam).
+fetch("/system/time", { method: "POST", headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ epoch_ms: Date.now() }) }).catch(() => {});
+
 // ── Mode nuit ───────────────────────────────────────────────────────────
 $("night-toggle").addEventListener("click", () => {
   document.body.classList.toggle("night");
@@ -788,14 +794,20 @@ async function networkRefresh(fill) {
   if (!$("view-network").classList.contains("active")) return;
   try {
     const n = await api("/api/network");
-    const lbl = { hotspot: "Point d'accès (terrain)", client: "Wi-Fi maison", off: "Wi-Fi inactif" }[n.mode];
-    $("net-mode").textContent = lbl + (n.ssid ? ` — ${n.ssid}` : "");
+    const lbl = { hotspot: "Point d'accès (mode distant)", client: "Wi-Fi maison (mode local)", off: "Wi-Fi inactif" }[n.mode];
+    $("net-mode").textContent = lbl + (n.ssid ? ` — ${n.ssid}` : "") +
+      (n.mode === "hotspot" && n.hotspot ? ` · ${n.hotspot.band_label}` : "");
     $("net-detail").textContent = `wlan0 ${n.wlan0_ip || "sans IP"} · eth0 ${n.eth0_ip || "débranché"}` +
-      (n.mode === "hotspot" ? ` · ${n.clients.length} appareil(s) connecté(s)` + (n.forced ? " · choisi à la main" : "") : "");
+      (n.mode === "hotspot" ? ` · ${n.clients.length} appareil(s) connecté(s)` : "");
     $("net-ap").textContent = n.hotspot
-      ? `Réseau « ${n.hotspot.ssid} » (${n.hotspot.band}), adresse http://192.168.4.1:${location.port || 80}/`
+      ? `Réseau « ${n.hotspot.ssid} », adresse http://192.168.4.1:${location.port || 80}/`
       : "Profil absent : lancer rpicamera3-net-init (voir deploy/README.md)";
-    $("net-hotspot").disabled = !n.hotspot || n.mode === "hotspot";
+    // bande : celle du profil tant que l'utilisateur n'en a pas choisi une
+    if (n.hotspot && !document.querySelector('input[name="net-band"]:checked'))
+      document.querySelector(`input[name="net-band"][value="${n.hotspot.band}"]`).checked = true;
+    const chosen = (document.querySelector('input[name="net-band"]:checked') || {}).value;
+    $("net-hotspot").disabled = !n.hotspot || (n.mode === "hotspot" && chosen === n.hotspot.band);
+    $("net-hotspot").textContent = n.mode === "hotspot" ? "Changer de bande" : "Activer le point d'accès";
     $("net-client").disabled = n.mode === "client" && !$("net-profile").value;
     if (fill) {
       const sel = $("net-profile"), cur = sel.value;
@@ -811,6 +823,7 @@ async function networkRefresh(fill) {
 async function networkSwitch(mode) {
   const body = { mode };
   if (mode === "client" && $("net-profile").value) body.profile = $("net-profile").value;
+  if (mode === "hotspot") body.band = (document.querySelector('input[name="net-band"]:checked') || {}).value;
   if (mode === "hotspot" && !confirm("Activer le point d'accès ? Le Wi-Fi maison du Pi sera coupé (Ethernet et écran local restent actifs).")) return;
   const r = await api("/api/network/mode", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
@@ -822,6 +835,7 @@ async function networkSwitch(mode) {
 $("net-hotspot").addEventListener("click", () => networkSwitch("hotspot"));
 $("net-client").addEventListener("click", () => networkSwitch("client"));
 $("net-profile").addEventListener("change", () => networkRefresh(false));
+document.querySelectorAll('input[name="net-band"]').forEach((r) => r.addEventListener("change", () => networkRefresh(false)));
 setInterval(() => networkRefresh(false), 3000);
 
 // ── MiniCam : finder inline + lien ──────────────────────────────────────

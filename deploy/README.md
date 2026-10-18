@@ -21,40 +21,34 @@ même principe que Multicam :
 
 ## Bascule local ↔ distant
 
-- **Maison (local)** : `wlan0` client du Wi-Fi de la maison, écran tactile,
-  LAN. Rien de particulier.
-- **Terrain (distant)** : `wlan0` en point d'accès `Rpicamera3AP`. Le DHCP
-  est fourni par NetworkManager lui-même (`ipv4.method=shared`, paquet
-  `dnsmasq-base` déjà installé) : pas de dnsmasq système à configurer.
-
-Trois façons de passer de l'un à l'autre :
-
-1. **Depuis l'UI** : bouton 📶 → « Activer le point d'accès » / « Revenir au
-   Wi-Fi » (`POST /api/network/mode`). La réponse part avant la bascule ;
-   un point d'accès choisi ici est « forcé » (`/run/rpicamera3/hotspot-forced`)
-   et la surveillance ne le défait pas.
-2. **Au démarrage, automatiquement** : le point d'accès a une priorité
-   négative (-10) — il n'est qu'un repli quand aucun Wi-Fi connu n'est
-   visible (sur le terrain).
-3. **Surveillance** (`rpicamera3-wifi-watch.timer`, toutes les 2 min) : si
-   le point d'accès est actif sans avoir été forcé, sans appareil connecté,
-   et qu'un Wi-Fi connu est visible → retour en client. Corrige le cas où le
-   point d'accès a gagné au démarrage avant le premier scan Wi-Fi.
+- **Local (au démarrage, toujours)** : `wlan0` rejoint le Wi-Fi de la maison
+  → heure par NTP ; écran tactile, LAN. Le point d'accès n'est **jamais**
+  activé au démarrage (`autoconnect=false`) : un redémarrage ramène toujours
+  au Wi-Fi maison.
+- **Distant (à la demande)** : bouton 📶 de l'UI → choix **2,4 GHz** ou
+  **5 GHz** → « Activer le point d'accès » (`POST /api/network/mode`
+  `{"mode":"hotspot","band":"bg"|"a"}`). `wlan0` devient le point d'accès
+  `RPICAMERA3` (192.168.4.1) ; DHCP fourni par NetworkManager lui-même
+  (`ipv4.method=shared`, paquet `dnsmasq-base` déjà présent). On peut changer
+  de bande sans revenir au Wi-Fi maison. « Revenir au Wi-Fi » le coupe.
+- **Heure sur le terrain** : pas de NTP sans Internet ; chaque page (UI
+  Rpicamera3 comme pages Multicam) envoie l'heure du navigateur à
+  `/system/time`, appliquée si l'écart dépasse 5 s.
 
 `eth0` n'est jamais touché : à la maison, l'interface reste joignable par
-l'Ethernet pendant et après une bascule.
-
-Mesuré sur ce Pi (2026-10-18) : point d'accès actif en 3,8 s, retour au
-Wi-Fi maison en 3 s par l'API, retour automatique par la surveillance en 10 s ;
-point d'accès 5 GHz (canal 36) vérifié aussi.
+l'Ethernet pendant une bascule. La réponse HTTP part avant la coupure de
+`wlan0`.
 
 ### 2,4 ou 5 GHz
 
-- **2,4 GHz (`ap_band = "bg"`, défaut)** : indispensable si un MiniCam
-  (Pi Zero 2 W, 2,4 GHz seulement) doit rejoindre le point d'accès.
-- **5 GHz (`ap_band = "a"`, `ap_channel = 36` à 48)** : débit bien supérieur
-  pour le mode distant « navigateur » (flux RAW des pages Multicam). Pas de
-  MiniCam possible sur ce réseau.
+- **2,4 GHz (canal 6)** : indispensable si un MiniCam (Pi Zero 2 W,
+  2,4 GHz seulement) doit rejoindre le point d'accès.
+- **5 GHz (canal 36, sans détection radar)** : débit bien supérieur pour le
+  mode distant « navigateur » (flux RAW des pages Multicam). Pas de MiniCam
+  possible sur ce réseau.
+
+Mesuré sur ce Pi (2026-10-18), depuis l'API : point d'accès 5 GHz en 6 s,
+passage 5 → 2,4 GHz en 5 s, retour au Wi-Fi maison en 9 s.
 
 ## Installation
 
@@ -62,18 +56,13 @@ point d'accès 5 GHz (canal 36) vérifié aussi.
 # Service de l'API
 sudo cp deploy/etc/systemd/system/rpicamera3-api.service /etc/systemd/system/
 
-# Réseau : profil du point d'accès + surveillance
-sudo cp deploy/usr/local/bin/rpicamera3-net-init deploy/usr/local/bin/rpicamera3-wifi-watch /usr/local/bin/
-sudo cp deploy/etc/systemd/system/rpicamera3-net-init.service \
-        deploy/etc/systemd/system/rpicamera3-wifi-watch.service \
-        deploy/etc/systemd/system/rpicamera3-wifi-watch.timer /etc/systemd/system/
+# Réseau : profil du point d'accès (régénéré à chaque démarrage depuis config.toml)
+sudo cp deploy/usr/local/bin/rpicamera3-net-init /usr/local/bin/
+sudo cp deploy/etc/systemd/system/rpicamera3-net-init.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now rpicamera3-net-init rpicamera3-wifi-watch.timer rpicamera3-api
+sudo systemctl enable --now rpicamera3-net-init rpicamera3-api
 sudo nmcli connection reload
 ```
-
-Le point d'accès n'est **pas** activé par l'installation : il le sera au
-prochain démarrage hors de portée d'un Wi-Fi connu, ou depuis l'UI.
 
 ## Config applicative
 
@@ -91,8 +80,8 @@ https_port = 8443          # HTTPS en plus (WebGPU des pages Multicam), voir too
 [wifi]                      # lu par rpicamera3-net-init (puis redémarrer)
 ap_ssid = "RPICAMERA3"
 ap_psk = "changez-moi"      # 8 à 63 caractères
-ap_band = "bg"              # "a" = 5 GHz
-ap_channel = 0              # 0 = automatique
+ap_band = "bg"              # bande par défaut ("a" = 5 GHz), changeable depuis l'UI
+ap_channel = 0              # 0 = 6 en 2,4 GHz, 36 en 5 GHz
 
 [minicam]
 address = "192.168.4.3:8000"         # IP fixe du MiniCam sur le point d'accès
