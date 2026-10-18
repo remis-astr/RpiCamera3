@@ -111,7 +111,7 @@ routes → page web dédiée pilotable).
 | Mode | Moteur | UI bout-en-bout | Validation |
 |---|---|---|---|
 | Lucky Stack RAW | ✅ | ✅ | Jupiter réel via l'UI : rejeu SER 3749 frames → vraie image de Jupiter |
-| Live Stack | ✅ | ✅ | SER étoiles synthétique via l'UI : frames empilées, 0 rejet |
+| Live Stack | ✅ (+ moteur Multicam DSO) | ✅ | 30 poses réelles M81 : 30/30 (15/30 avant correction de la dérive) |
 | JSK Live | ✅ | ✅ | RAW12 réel : chemins Halide 32-61ms, ≈ numpy |
 | Galaxy | ✅ | ✅ | via l'API : stack PNG 1080p filtré en 1.3 s, FITS 16-bit 0.4 s ; suivi du stack Live |
 | Collimation | ✅ | ✅ | image Newton synthétique via l'UI : 4 cercles à ≤5 px, score cohérent ; preview réelle ~7 i/s |
@@ -143,7 +143,17 @@ réglable à chaud (thread qui ne retraite qu'au changement), comparaison avant/
   8443` + `sudo tools/rpicamera3-tls-setup [--ca DIR]` (`--ca` = reprendre
   l'autorité de la Multicam, déjà approuvée par vos appareils) ; certificat à
   installer depuis `http://<ip>:8000/ca.crt`.
-- Comparaison des deux traitements sur les mêmes fichiers : à faire.
+- **Comparaison des pipelines (2026-10-18, données réelles du Pi)** :
+  - *Ciel profond* : sur 30 poses de M81 (IMX585, une séquence), le
+    `dso_stacker.js` de Multicam est nettement meilleur que le moteur Python
+    (pixels chauds et bruit de ligne corrigés sur le RAW, tri/pondération
+    sur la forme des étoiles, drizzle Bayer : FWHM 7,0 contre 8,6 px, fond
+    sans traînées). Il tourne tel quel sous Node sur le Pi 5 (~1,6 s/pose) :
+    moteur « Multicam DSO » du Live Stack (`backend/modes/live_stack/dso_node.py`),
+    même résultat que les pages Multicam du mode navigateur.
+  - *Planétaire* : reprises de Multicam dans le Lucky Python — recentrage
+    sur le disque avant les AP, ondelettes à trous (identiques au JS).
+  - Reste : comparer Lucky navigateur vs Pi sur un même SER avec un vrai GPU.
 
 ## Infrastructure faite
 
