@@ -155,6 +155,12 @@ class JSKController:
                 "params": {"stack_count": p.stack_count, "hdr_method": p.hdr_method,
                            "hdr_bits_clip": p.hdr_bits_clip, "denoise_type": p.denoise_type}}
 
+    def release(self) -> None:
+        """Libère les tampons d'empilement (mode cumulatif) — appelé quand un
+        autre mode démarre."""
+        if self.mode is None:
+            self.processor.clear_buffer()
+
     def stop(self) -> None:
         self._stop.set()
         if self._thread is not None:

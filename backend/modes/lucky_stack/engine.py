@@ -84,12 +84,16 @@ class StackResult:
 
 @dataclass
 class _PoolEntry:
+    """Image du pool, stockée en uint16 (valeur × LuckyStackRawEngine._q,
+    pleine échelle de la source ramenée à 65535) : deux fois moins de mémoire
+    que le float32 d'origine, pour une erreur ≤ 0,5/65535 de la pleine
+    échelle. Mesuré : ~12 Mo par image 1080p en float32 → 5 Mo."""
     score: float
     counter: int
-    bayer_bl: np.ndarray = field(repr=False)   # float32, BL-soustrait, espace CSI-2 x16
-    g1: np.ndarray = field(repr=False)
+    bayer_q: np.ndarray | None = field(repr=False)   # Bayer BL-soustrait (sinon None)
+    g1_q: np.ndarray = field(repr=False)             # plan vert demi-résolution
     center: tuple[float, float] | None = None   # barycentre du disque (plan G1)
-    rgb: np.ndarray | None = field(default=None, repr=False)   # source RGB (sinon Bayer)
+    rgb_q: np.ndarray | None = field(default=None, repr=False)   # source RGB (sinon Bayer)
 
     def __lt__(self, other: "_PoolEntry") -> bool:
         return self.score < other.score
@@ -119,6 +123,9 @@ class LuckyStackRawEngine:
         self.min_ap_quality = min_ap_quality
         self.bl_scale = bl_scale
         self.full_scale = float((2 ** bit_depth - 1) * bl_scale)
+        self._q = 65535.0 / self.full_scale   # facteur de stockage uint16 du pool
+        self.requested_buffer = buffer_size
+        self.memory_capped = False            # pool réduit faute de mémoire
         self._align = align.get_aligner(align_backend)
 
         self._lock = threading.Lock()
@@ -129,6 +136,29 @@ class LuckyStackRawEngine:
 
         self.tested = 0
         self.accepted = 0
+
+    # ── Stockage compact du pool ─────────────────────────────────────────
+    def _pack(self, a: np.ndarray) -> np.ndarray:
+        return np.clip(np.rint(a * self._q), 0, 65535).astype(np.uint16)
+
+    def _unpack(self, q: np.ndarray) -> np.ndarray:
+        return q.astype(np.float32) * np.float32(1.0 / self._q)
+
+    def _cap_to_memory(self, entry_bytes: int) -> None:
+        """Au premier ajout : borne la taille du pool à 40 % de la mémoire
+        disponible (le Pi 5 n'a que 4 Go ; un pool de 500 images 4K
+        demandait plus de 10 Go)."""
+        try:
+            avail = next(int(l.split()[1]) * 1024 for l in open("/proc/meminfo")
+                         if l.startswith("MemAvailable:"))
+        except (OSError, StopIteration):
+            return
+        cap = max(5, int(0.4 * avail / max(entry_bytes, 1)))
+        if self.buffer_size > cap:
+            log.warning("[LuckyStackRaw] pool limité à %d images (%d demandées) : %.0f Mo disponibles",
+                        cap, self.buffer_size, avail / 1e6)
+            self.buffer_size = cap
+            self.memory_capped = True
 
     # ── Ingestion ─────────────────────────────────────────────────────────
 
@@ -146,10 +176,15 @@ class LuckyStackRawEngine:
         score = hb.sharpness_mc(g1)
 
         with self._lock:
-            if self._heap and self._heap[0].rgb is not None:
+            if self._heap and self._heap[0].rgb_q is not None:
                 self._heap.clear()   # pool RGB précédent : on ne mélange pas
+            if self.tested == 0:
+                self._cap_to_memory(bayer_bl.size * 2 + g1.size * 2)
             self.tested += 1
-            entry = _PoolEntry(score, self._counter, bayer_bl, g1, disc_center(g1))
+            if len(self._heap) >= self.buffer_size and score <= self._heap[0].score:
+                return score   # pas retenue : rien à stocker
+            entry = _PoolEntry(score, self._counter, self._pack(bayer_bl), self._pack(g1),
+                               disc_center(g1))
             if len(self._heap) < self.buffer_size:
                 heapq.heappush(self._heap, entry)
                 self._counter += 1
@@ -178,10 +213,15 @@ class LuckyStackRawEngine:
         g1 = cv2.resize(rgb[:, :, 1], (w // 2, h // 2), interpolation=cv2.INTER_AREA)
         score = hb.sharpness_mc(np.ascontiguousarray(g1))
         with self._lock:
-            if self._heap and self._heap[0].rgb is None:
+            if self._heap and self._heap[0].rgb_q is None:
                 self._heap.clear()   # pool Bayer précédent : on ne mélange pas
+            if self.tested == 0:
+                self._cap_to_memory(rgb.size * 2 + g1.size * 2)
             self.tested += 1
-            entry = _PoolEntry(score, self._counter, None, g1, disc_center(g1), rgb)
+            if len(self._heap) >= self.buffer_size and score <= self._heap[0].score:
+                return score
+            entry = _PoolEntry(score, self._counter, None, self._pack(g1), disc_center(g1),
+                               self._pack(rgb))
             if len(self._heap) < self.buffer_size:
                 heapq.heappush(self._heap, entry)
                 self._counter += 1
@@ -217,10 +257,11 @@ class LuckyStackRawEngine:
 
         entries.sort(key=lambda e: e.score, reverse=True)
         ref = entries[0]
-        h2, w2 = ref.g1.shape
+        ref_g1 = self._unpack(ref.g1_q)
+        h2, w2 = ref_g1.shape
 
         positions = ap_grid.build_grid(w2, h2, self.patch_size)
-        positions = ap_grid.filter_by_quality(positions, ref.g1, self.full_scale,
+        positions = ap_grid.filter_by_quality(positions, ref_g1, self.full_scale,
                                                self.patch_size)
         ap_x = positions[:, 0].astype(np.int32)
         ap_y = positions[:, 1].astype(np.int32)
@@ -253,26 +294,27 @@ class LuckyStackRawEngine:
                 if ref.center is not None and entry.center is not None:
                     offset = (int(round(entry.center[0] - ref.center[0])),
                               int(round(entry.center[1] - ref.center[1])))
-                dx, dy, quality = self._align(ref.g1, entry.g1, ap_x, ap_y,
+                dx, dy, quality = self._align(ref_g1, self._unpack(entry.g1_q), ap_x, ap_y,
                                                self.patch_size, self.search_radius, offset)
 
             field_builder.precompute(h2, w2, positions, quality, self.min_ap_quality)
             map_x, map_y = field_builder.build_remap(h2, w2, positions, dx, dy, quality,
                                                        self.min_ap_quality)
 
-            if entry.rgb is not None:
+            if entry.rgb_q is not None:
+                rgb_e = self._unpack(entry.rgb_q)
                 # Source RGB : champ de déplacement (demi-résolution) agrandi
                 # ×2 en pleine résolution, warp des 3 canaux.
-                H, W = entry.rgb.shape[:2]
+                H, W = rgb_e.shape[:2]
                 if full_grid is None:
                     full_grid = np.meshgrid(np.arange(W, dtype=np.float32), np.arange(H, dtype=np.float32))
                     half_grid = np.meshgrid(np.arange(w2, dtype=np.float32), np.arange(h2, dtype=np.float32))
                 fx = full_grid[0] + 2.0 * cv2.resize(map_x - half_grid[0], (W, H), interpolation=cv2.INTER_LINEAR)
                 fy = full_grid[1] + 2.0 * cv2.resize(map_y - half_grid[1], (W, H), interpolation=cv2.INTER_LINEAR)
-                warped = cv2.remap(entry.rgb, fx, fy, cv2.INTER_LINEAR,
+                warped = cv2.remap(rgb_e, fx, fy, cv2.INTER_LINEAR,
                                    borderMode=cv2.BORDER_CONSTANT, borderValue=0)
             else:
-                r, g1, g2, b = split_rggb(entry.bayer_bl)
+                r, g1, g2, b = split_rggb(self._unpack(entry.bayer_q))
                 planes = np.stack([r, g1, g2, b], axis=-1)  # (h2, w2, 4) float32
                 warped = cv2.remap(planes, map_x, map_y, cv2.INTER_LINEAR,
                                    borderMode=cv2.BORDER_CONSTANT, borderValue=0)
@@ -287,7 +329,7 @@ class LuckyStackRawEngine:
             quality_count += 1
 
         acc /= total_weight
-        if ref.rgb is not None:
+        if ref.rgb_q is not None:
             # échelle commune avec le chemin Bayer : [0, 65535] pleine échelle
             rgb = acc * np.float32(65535.0 / self.full_scale)
             rgb[:, :, 0] *= r_gain

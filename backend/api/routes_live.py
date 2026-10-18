@@ -7,6 +7,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from backend.api.modes_memory import release_others
 from backend.api.routes_preview import pause_preview, resume_preview
 from backend.modes.live_stack.config import AlignmentMode, LiveStackConfig
 from backend.modes.live_stack.controller import LiveStackController
@@ -46,6 +47,7 @@ async def start_live(body: StartBody, request: Request) -> JSONResponse:
     ctrl = _controller(request)
     if ctrl.mode:
         return JSONResponse({"error": "déjà actif"}, status_code=409)
+    release_others(request.app, "live")
     _apply(ctrl, body)
     pause_preview(request.app)
     ctrl.start_live(request.app.state.camera)
@@ -57,6 +59,7 @@ async def start_replay(body: ReplayBody, request: Request) -> JSONResponse:
     ctrl = _controller(request)
     if ctrl.mode:
         return JSONResponse({"error": "déjà actif"}, status_code=409)
+    release_others(request.app, "live")
     path = request.app.state.storage.resolve(body.rel)
     if path is None:
         return JSONResponse({"error": "fichier/dossier introuvable"}, status_code=404)

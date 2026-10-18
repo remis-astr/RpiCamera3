@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import os
+import sys
 from pathlib import Path
 
 import uvicorn
@@ -55,7 +57,27 @@ async def _serve_http_and_https(cfg, cert: Path, key: Path) -> None:
     await asyncio.gather(http.serve(), https.serve())
 
 
+# Allocateur glibc : sans réglage, chaque thread qui a manipulé de grandes
+# images (preview, encodage, Halide, modes) garde sa propre réserve de 64 Mo
+# jamais rendue au système, et le seuil mmap « dynamique » monte jusqu'à
+# 32 Mo — une image de 8 Mo libérée reste alors en réserve. Mesuré au repos :
+# 1,2 Go de RSS dont ~900 Mo de réserves (Pi 5 à 3,9 Go). Deux réserves au
+# plus, et toute allocation > 1 Mo en mmap, rendue dès sa libération.
+_MALLOC_ENV = {"MALLOC_ARENA_MAX": "2", "MALLOC_MMAP_THRESHOLD_": "1048576",
+               "MALLOC_TRIM_THRESHOLD_": "1048576"}
+
+
+def _ensure_malloc_env() -> None:
+    """glibc lit ces variables au démarrage du processus : si elles manquent,
+    on se relance avec (quel que soit le lanceur : script, systemd, terminal)."""
+    if all(os.environ.get(k) == v for k, v in _MALLOC_ENV.items()):
+        return
+    os.environ.update(_MALLOC_ENV)
+    os.execv(sys.executable, [sys.executable, "-m", "backend", *sys.argv[1:]])
+
+
 def main() -> None:
+    _ensure_malloc_env()
     cfg = load_config()
     tls = _tls_files(cfg)
     if tls:

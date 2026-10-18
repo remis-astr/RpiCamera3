@@ -5,6 +5,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from backend.api.modes_memory import release_others
 from backend.api.routes_preview import pause_preview, resume_preview
 from backend.modes.jsk_live.controller import JSKController
 
@@ -47,6 +48,7 @@ async def start_live(body: LiveBody, request: Request) -> JSONResponse:
     ctrl = _controller(request)
     if ctrl.mode:
         return JSONResponse({"error": "déjà actif"}, status_code=409)
+    release_others(request.app, "jsk")
     ctrl.configure(**{k: v for k, v in body.model_dump().items() if k != "fps"})
     pause_preview(request.app)
     ctrl.start_live(request.app.state.camera, fps=body.fps)
@@ -58,6 +60,7 @@ async def start_replay(body: ReplayBody, request: Request) -> JSONResponse:
     ctrl = _controller(request)
     if ctrl.mode:
         return JSONResponse({"error": "déjà actif"}, status_code=409)
+    release_others(request.app, "jsk")
     path = request.app.state.storage.resolve(body.rel)
     if path is None or path.suffix.lower() != ".ser":
         return JSONResponse({"error": "SER introuvable"}, status_code=404)

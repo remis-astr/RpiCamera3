@@ -212,6 +212,12 @@ class LuckyStackController:
             "wavelets": self.wavelets, "wavelet_denoise": self.wavelet_denoise,
         }
 
+    def release(self) -> None:
+        """Libère le pool (jusqu'à plusieurs centaines de Mo) en gardant le
+        dernier stack affiché/sauvable — appelé quand un autre mode démarre."""
+        if self.mode is None:
+            self.engine.clear()
+
     def stop(self) -> None:
         self._stop.set()
         if self._thread is not None:

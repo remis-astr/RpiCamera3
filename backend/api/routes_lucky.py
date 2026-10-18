@@ -5,6 +5,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from backend.api.modes_memory import release_others
 from backend.api.routes_preview import pause_preview, resume_preview
 from backend.modes.lucky_stack.controller import LuckyStackController
 
@@ -51,6 +52,7 @@ async def start_live(body: StartLiveBody, request: Request) -> JSONResponse:
     ctrl = _controller(request)
     if ctrl.mode:
         return JSONResponse({"error": "déjà actif"}, status_code=409)
+    release_others(request.app, "lucky")
     ctrl._engine_kwargs.update(buffer_size=body.buffer_size, search_radius=body.search_radius)
     from backend.modes.lucky_stack.engine import LuckyStackRawEngine
     ctrl.engine = LuckyStackRawEngine(**ctrl._engine_kwargs)
@@ -64,6 +66,7 @@ async def start_replay(body: ReplayBody, request: Request) -> JSONResponse:
     ctrl = _controller(request)
     if ctrl.mode:
         return JSONResponse({"error": "déjà actif"}, status_code=409)
+    release_others(request.app, "lucky")
     path = request.app.state.storage.resolve(body.rel)
     if path is None or path.suffix.lower() != ".ser":
         return JSONResponse({"error": "fichier SER introuvable"}, status_code=404)

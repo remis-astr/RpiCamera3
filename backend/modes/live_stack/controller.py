@@ -215,6 +215,13 @@ class LiveStackController:
                 "report": getattr(self.engine, "last_report", None),
                 "stretch": self.stretch.as_dict(), "hist": self.hist}
 
+    def release(self) -> None:
+        """Libère le moteur (accumulateurs, processus Node du moteur
+        Multicam) en gardant le dernier stack (last_rgb : aperçu et
+        sauvegarde restent possibles) — appelé quand un autre mode démarre."""
+        if self.mode is None:
+            self.engine.reset()
+
     def stop(self) -> None:
         self._stop.set()
         if self._thread is not None:
