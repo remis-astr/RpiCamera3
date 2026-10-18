@@ -203,7 +203,13 @@ async function startRecording(kind) {
     let path, body;
     if (kind === "video-ser") { path = "/api/record/video"; body = { format: "ser", duration_s: duration }; }
     else if (kind === "video-h264") { path = "/api/record/video"; body = { format: "h264", duration_s: duration }; }
-    else if (kind === "timelapse") { path = "/api/record/timelapse"; body = { interval_s: interval }; }
+    else if (kind === "timelapse") {
+      path = "/api/record/timelapse";
+      body = { interval_s: interval, max_frames: Math.max(0, parseInt($("tl-max").value) || 0),
+               duration_s: (parseFloat($("tl-duration").value) || 0) * 60,
+               save_jpeg: $("tl-jpeg").checked, save_fits: $("tl-fits").checked };
+      if (!body.save_jpeg && !body.save_fits) { $("rec-status").textContent = "⚠ Cocher JPEG et/ou FITS"; return; }
+    }
     else if (kind === "allsky") { path = "/api/record/allsky"; body = allskyParams(interval); }
     res = await api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   }
@@ -479,12 +485,20 @@ setInterval(luckyRefresh, 2000);
 
 // ── Live Stack (mode de traitement, fonctionnel) ────────────────────────
 $("ls-stars").addEventListener("input", (e) => $("ls-stars-v").textContent = e.target.value);
+$("ls-sigma").addEventListener("input", (e) => $("ls-sigma-v").textContent = Number(e.target.value).toFixed(1));
+$("ls-kappa").addEventListener("input", (e) => $("ls-kappa-v").textContent = Number(e.target.value).toFixed(1));
+// Kappa : seulement pour les méthodes à rejet
+const lsKappaVis = () => { const on = $("ls-stack").value !== "mean"; $("ls-kappa").hidden = $("ls-kappa-l").hidden = !on; };
+$("ls-stack").addEventListener("change", lsKappaVis);
+lsKappaVis();
 function liveParams() {
   return {
     engine: $("ls-engine").value,
     alignment_mode: $("ls-align").value,
     stacking_method: $("ls-stack").value,
     min_stars: parseInt($("ls-stars").value),
+    star_sigma: parseFloat($("ls-sigma").value),
+    stacking_kappa: parseFloat($("ls-kappa").value),
   };
 }
 async function livePost(path, body) {
@@ -524,6 +538,9 @@ setInterval(liveRefresh, 2000);
 // ── JSK Live (mode de traitement, fonctionnel) ──────────────────────────
 [["jsk-sc","jsk-sc-v"],["jsk-bc","jsk-bc-v"],["jsk-ds","jsk-ds-v"]].forEach(([s,v]) =>
   $(s).addEventListener("input", (e) => $(v).textContent = e.target.value));
+const JSK_COLOR = ["jsk-r", "jsk-g", "jsk-b", "jsk-ct"];
+JSK_COLOR.forEach((s) =>
+  $(s).addEventListener("input", (e) => $(s + "-v").textContent = Number(e.target.value).toFixed(1)));
 function jskParams() {
   return {
     stack_count: parseInt($("jsk-sc").value),
@@ -531,6 +548,11 @@ function jskParams() {
     hdr_bits_clip: parseInt($("jsk-bc").value),
     denoise_type: parseInt($("jsk-dn").value),
     denoise_strength: parseInt($("jsk-ds").value),
+    color_enabled: $("jsk-col").checked,
+    r_gain: parseFloat($("jsk-r").value),
+    g_gain: parseFloat($("jsk-g").value),
+    b_gain: parseFloat($("jsk-b").value),
+    contrast: parseFloat($("jsk-ct").value),
   };
 }
 async function jskPost(path, body) {
@@ -553,7 +575,7 @@ $("jsk-save-png").addEventListener("click", () => jskPost("save", { formats: ["p
 $("jsk-save-fits").addEventListener("click", () => jskPost("save", { formats: ["fits"] }));
 $("jsk-stop").addEventListener("click", () => jskPost("stop"));
 // Réglages à chaud pendant le live (sans redémarrer)
-["jsk-hdr","jsk-dn","jsk-sc","jsk-bc","jsk-ds"].forEach((id) =>
+["jsk-hdr","jsk-dn","jsk-sc","jsk-bc","jsk-ds","jsk-col", ...JSK_COLOR].forEach((id) =>
   $(id).addEventListener("change", () => jskPost("config", jskParams())));
 const jskPick = wireBrowse("jsk", { title: "Vidéo SER à rendre (JSK)", exts: [".ser"] });
 $("jsk-replay").addEventListener("click", () => {

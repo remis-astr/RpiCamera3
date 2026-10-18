@@ -27,8 +27,10 @@ def _controller(request: Request) -> LiveStackController:
 class StartBody(BaseModel):
     engine: Literal["rpicamera3", "multicam"] = "rpicamera3"   # multicam = DSO de Multicam sous Node
     alignment_mode: str = AlignmentMode.ROTATION   # translation | rotation | affine
-    stacking_method: str = "mean"                  # mean | kappa_sigma
+    stacking_method: str = "mean"                  # mean | kappa_sigma | winsorized
+    stacking_kappa: float = Field(2.5, ge=1.0, le=5.0)   # kappa_sigma / winsorized
     min_stars: int = Field(10, ge=1, le=200)
+    star_sigma: float = Field(5.0, ge=2.0, le=20.0)  # seuil de détection (σ au-dessus du fond)
 
 
 class ReplayBody(StartBody):
@@ -37,8 +39,10 @@ class ReplayBody(StartBody):
 
 
 def _apply(ctrl: LiveStackController, body: StartBody) -> None:
-    cfg = LiveStackConfig(alignment_mode=body.alignment_mode, stacking_method=body.stacking_method)
+    cfg = LiveStackConfig(alignment_mode=body.alignment_mode, stacking_method=body.stacking_method,
+                          stacking_kappa=body.stacking_kappa)
     cfg.quality.min_stars = body.min_stars
+    cfg.quality.star_detection_sigma = body.star_sigma
     ctrl.config = cfg
     ctrl.use_engine(body.engine)
 

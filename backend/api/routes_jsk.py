@@ -30,6 +30,12 @@ class JSKParams(BaseModel):
     hdr_bits_clip: int = Field(2, ge=0, le=3)
     denoise_type: int = Field(0, ge=0, le=4)       # 0=OFF..4=Guided
     denoise_strength: int = Field(5, ge=1, le=10)
+    # Couleur/contraste par LUT (None = inchangé)
+    color_enabled: bool | None = None
+    r_gain: float | None = Field(None, ge=0.5, le=2.0)
+    g_gain: float | None = Field(None, ge=0.5, le=2.0)
+    b_gain: float | None = Field(None, ge=0.5, le=2.0)
+    contrast: float | None = Field(None, ge=0.5, le=2.0)
 
 
 class LiveBody(JSKParams):

@@ -94,6 +94,15 @@
           <button class="btn" id="as-assemble">🎞 Assembler</button>
         </div>
       </details>
+      <details class="rec" id="tl-opts">
+        <summary>Options Timelapse</summary>
+        <div class="as-grid">
+          <label>Images max <input type="number" id="tl-max" value="0" min="0"> <span class="pa-note">(0 = illimité)</span></label>
+          <label>Durée max <input type="number" id="tl-duration" value="0" min="0"> min <span class="pa-note">(0 = jusqu'à Stop)</span></label>
+          <label><input type="checkbox" id="tl-jpeg" checked> JPEG</label>
+          <label><input type="checkbox" id="tl-fits"> FITS RAW</label>
+        </div>
+      </details>
     </aside>
   </section>
 
@@ -190,11 +199,18 @@
         <select id="ls-stack">
           <option value="mean">Moyenne</option>
           <option value="kappa_sigma">Kappa-sigma</option>
+          <option value="winsorized">Winsorisé</option>
         </select>
       </div>
       <div class="ctrl">
         <label>Étoiles min <span id="ls-stars-v">10</span></label>
         <input type="range" id="ls-stars" min="3" max="50" step="1" value="10">
+      </div>
+      <div class="ctrl">
+        <label>Seuil de détection <span id="ls-sigma-v">5.0</span> σ <span class="pa-note">(plus bas = plus d'étoiles faibles, et de bruit)</span></label>
+        <input type="range" id="ls-sigma" min="2" max="15" step="0.5" value="5">
+        <label id="ls-kappa-l">Kappa <span id="ls-kappa-v">2.5</span> <span class="pa-note">(rejet des pixels aberrants)</span></label>
+        <input type="range" id="ls-kappa" min="1" max="5" step="0.1" value="2.5">
       </div>
       <fieldset class="rec stretch" id="ls-stretch" data-legend="Étirement (affichage + PNG)"></fieldset>
       <div class="actions">
@@ -240,6 +256,17 @@
         </select>
         <label style="margin-top:.4rem">Force <span id="jsk-ds-v">5</span></label>
         <input type="range" id="jsk-ds" min="1" max="10" step="1" value="5">
+      </div>
+      <div class="ctrl">
+        <label><input type="checkbox" id="jsk-col"> Couleur / contraste</label>
+        <label>Rouge <span id="jsk-r-v">1.0</span></label>
+        <input type="range" id="jsk-r" min="0.5" max="2" step="0.1" value="1.0">
+        <label>Vert <span id="jsk-g-v">1.0</span></label>
+        <input type="range" id="jsk-g" min="0.5" max="2" step="0.1" value="1.0">
+        <label>Bleu <span id="jsk-b-v">1.0</span></label>
+        <input type="range" id="jsk-b" min="0.5" max="2" step="0.1" value="1.0">
+        <label>Contraste <span id="jsk-ct-v">1.0</span></label>
+        <input type="range" id="jsk-ct" min="0.5" max="2" step="0.1" value="1.0">
       </div>
       <div class="actions">
         <button class="btn" id="jsk-preview" title="Traitement en direct sans enregistrer : pour régler">▶ Aperçu</button>
