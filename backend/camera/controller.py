@@ -14,6 +14,7 @@ import threading
 import time
 from dataclasses import dataclass
 
+from backend.camera import sensor_ctrl
 from backend.camera.sensors import RawMode, SensorProfile, bits_from_format, get_sensor_profile
 
 log = logging.getLogger(__name__)
@@ -50,6 +51,9 @@ class CameraController:
         self.exposure_us: int = int(exposure_us)
         self.wb_red: float = 1.0
         self.wb_blue: float = 1.0
+        # Décalage de la fenêtre des modes crop depuis le centre de la
+        # matrice (px natifs) — gardé d'un mode crop à l'autre.
+        self.crop_offset: tuple[int, int] = (0, 0)
         self._lock = threading.Lock()
         # Appelées par picamera2 (son thread caméra) pour chaque image
         # produite — présélection du flux /ws/raw (voir add_frame_callback).
@@ -83,6 +87,7 @@ class CameraController:
         from picamera2 import Picamera2  # import tardif : absent/cassé hors Pi
 
         picam2 = Picamera2()
+        self._write_crop_offset()   # le driver garde l'ancienne valeur sinon
         self._configure(picam2)
         picam2.post_callback = self._dispatch_frame
         picam2.start()
@@ -123,15 +128,55 @@ class CameraController:
     def set_mode(self, name: str) -> None:
         """Change de mode capteur à chaud (stop → reconfigure → start), en
         gardant gain/pose/balance."""
-        self.profile.get_raw_mode(name)   # ValueError si inconnu
+        mode = self.profile.get_raw_mode(name)   # ValueError si inconnu
         with self._lock:
             self.raw_mode = name
+            if mode.sensor_crop and self.profile.crop_ctrl_ids is not None:
+                # même centre, ramené dans la matrice pour cette taille de fenêtre
+                self.crop_offset = self._clamp_crop(mode, *self.crop_offset)
+                self._write_crop_offset()
             if self._picam2 is not None:
                 self._picam2.stop()
                 self._configure(self._picam2)
                 self._picam2.start()
                 self._apply_controls()
         log.info("Mode capteur → %s", name)
+
+    def _clamp_crop(self, mode: RawMode, x: int, y: int) -> tuple[int, int]:
+        sw, sh = self.profile.raw_size
+        mx, my = (sw - mode.size[0]) // 2, (sh - mode.size[1]) // 2
+        return (max(-mx, min(mx, int(x))), max(-my, min(my, int(y))))
+
+    def _write_crop_offset(self) -> None:
+        ids = self.profile.crop_ctrl_ids
+        if ids is None:
+            return
+        dev = sensor_ctrl.find_subdev(self.profile.name)
+        if dev is None:
+            log.warning("Subdev %s introuvable : position du crop non appliquée", self.profile.name)
+            return
+        for cid, v in zip(ids, self.crop_offset):
+            sensor_ctrl.set_ctrl(dev, cid, v)
+
+    def set_crop(self, x: int, y: int, mode_name: str | None = None) -> None:
+        """Place la fenêtre crop (décalage depuis le centre, px natifs) et
+        passe au besoin dans le mode crop `mode_name`. Le flux est relancé
+        pour que le driver la reprenne au démarrage, comme pour set_mode."""
+        if self.profile.crop_ctrl_ids is None:
+            raise ValueError(f"{self.profile.name} : pas de crop déplaçable")
+        mode = self.profile.get_raw_mode(mode_name or self.raw_mode)
+        if not mode.sensor_crop:
+            raise ValueError(f"{mode.name} n'est pas un mode crop")
+        with self._lock:
+            self.crop_offset = self._clamp_crop(mode, x, y)
+            self.raw_mode = mode.name
+            self._write_crop_offset()
+            if self._picam2 is not None:
+                self._picam2.stop()
+                self._configure(self._picam2)
+                self._picam2.start()
+                self._apply_controls()
+        log.info("Crop %s, décalage %s", mode.name, self.crop_offset)
 
     def set_wb(self, red: float, blue: float) -> None:
         """Gains couleur de l'ISP (flux "main" seulement, le RAW n'en dépend pas)."""
@@ -251,9 +296,11 @@ class CameraController:
             "raw_mode": self.raw_mode, "raw_modes": [m.name for m in self.profile.raw_modes],
             "raw_modes_info": [
                 {"name": m.name, "width": m.delivered_size[0], "height": m.delivered_size[1],
-                 "binned": m.binned, "bits": bits_from_format(m.format)}
+                 "binned": m.binned, "bits": bits_from_format(m.format), "sensor_crop": m.sensor_crop}
                 for m in self.profile.raw_modes],
             "raw_size": list(self.raw_size), "wb_red": self.wb_red, "wb_blue": self.wb_blue,
+            "sensor_size": list(self.profile.raw_size), "crop_offset": list(self.crop_offset),
+            "crop_movable": self.profile.crop_ctrl_ids is not None,
             "open": self._picam2 is not None,
         }
 

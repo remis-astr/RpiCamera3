@@ -252,3 +252,12 @@ body.night .vw-focus { background: rgba(10,0,0,0.88); border-color: #400; }
   .vw-zoom { width: 84px; height: 84px; }
   .vw-score { font-size: 1.2rem; }
 }
+
+/* Mode capteur : tracé de la zone de crop sur l'aperçu */
+#preview-wrap { position: relative; }
+#preview-wrap.crop-drawing { cursor: crosshair; touch-action: none; }
+#crop-rect {
+  position: absolute; pointer-events: none; display: none;
+  border: 2px dashed var(--accent); background: rgba(255, 255, 255, 0.06);
+}
+#crop-draw.on { background: var(--accent); color: #000; }

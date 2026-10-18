@@ -31,6 +31,9 @@ class RawMode(object):
     # Recadrage logiciel centré appliqué après capture, pour les capteurs
     # sans mécanisme de crop matériel en largeur. None = pas de recadrage.
     crop_width: int | None = None
+    # Fenêtre de crop matérielle du capteur, déplaçable sur toute la matrice
+    # (SensorProfile.crop_ctrl_ids) : cadence plus haute qu'en plein champ.
+    sensor_crop: bool = False
 
     @property
     def delivered_size(self) -> tuple[int, int]:
@@ -53,6 +56,10 @@ class SensorProfile(object):
     # valeur réelle image par image via les métadonnées libcamera quand
     # disponible).
     black_level: int = 0
+    # Contrôles V4L2 (X, Y) du driver qui décalent la fenêtre des modes
+    # sensor_crop depuis le centre de la matrice, en pixels natifs.
+    # None = fenêtre fixe, centrée.
+    crop_ctrl_ids: tuple[int, int] | None = None
 
     def get_raw_mode(self, name: str) -> RawMode:
         for m in self.raw_modes:
@@ -62,20 +69,27 @@ class SensorProfile(object):
 
 
 # Capteur principal de Rpicamera3 (RPi 5 + libcamera-imx585 de will12753).
-# Les deux modes stock du driver actuel ; des crops planétaires dédiés
-# (façon imx477 ci-dessous) pourront s'ajouter plus tard si le besoin de
-# cadence apparaît sur Lucky Stack / JSK Live.
+# Plein champ (binning 2×2 ou natif) + les 5 crops matériels de notre driver
+# DKMS (/usr/src/imx585-0.0.1), pour la cadence en planétaire. La fenêtre
+# des crops se déplace par les contrôles « Crop X/Y Offset » du driver
+# (V4L2_CID_USER_IMX585_BASE + 10/11), appliqués au démarrage du flux.
 IMX585 = SensorProfile(
     name="imx585",
     raw_modes=[
         RawMode("1080p_bin", (1928, 1090), "SRGGB12_CSI2P", binned=True),
         RawMode("native", (3856, 2180), "SRGGB12_CSI2P", binned=False),
+        RawMode("crop_2880x2160", (2880, 2160), "SRGGB12_CSI2P", binned=False, sensor_crop=True),
+        RawMode("crop_1920x1080", (1920, 1080), "SRGGB12_CSI2P", binned=False, sensor_crop=True),
+        RawMode("crop_1280x720", (1280, 720), "SRGGB12_CSI2P", binned=False, sensor_crop=True),
+        RawMode("crop_800x600", (800, 600), "SRGGB12_CSI2P", binned=False, sensor_crop=True),
+        RawMode("crop_640x480", (640, 480), "SRGGB12_CSI2P", binned=False, sensor_crop=True),
     ],
     raw_size=(3856, 2180),
     raw_format="SRGGB12_CSI2P",
     gain_max=64.0,
-    dtoverlay="imx585,2lane",
+    dtoverlay="imx585",          # 4 voies (config.txt : dtoverlay=imx585)
     black_level=3200,
+    crop_ctrl_ids=(0x0098290A, 0x0098290B),
 )
 
 IMX678 = SensorProfile(

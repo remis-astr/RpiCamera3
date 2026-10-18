@@ -40,6 +40,21 @@
         <label>Exposition <span id="exp-value">100</span> ms</label>
         <input type="range" id="exp-slider" min="1" max="5000" step="1" value="100">
       </div>
+      <div class="ctrl">
+        <label>Balance rouge <span id="wb-r-v">1.0</span> · bleu <span id="wb-b-v">1.0</span>
+          <span class="pa-note">(aperçu, PNG, H264 — pas le RAW)</span></label>
+        <input type="range" id="wb-r" min="0.1" max="8" step="0.1" value="1.0">
+        <input type="range" id="wb-b" min="0.1" max="8" step="0.1" value="1.0">
+      </div>
+      <div class="ctrl">
+        <label>Mode capteur</label>
+        <select id="cam-mode"></select>
+        <div class="actions" id="crop-tools" style="margin-top:0.4rem">
+          <button class="btn" id="crop-draw" title="Tracer un rectangle sur l'aperçu : le plus petit crop qui le contient est centré dessus. En crop, un simple clic recentre la fenêtre.">✛ Zone sur l'aperçu</button>
+          <button class="btn" id="crop-center" title="Ramener la fenêtre crop au centre du capteur">Recentrer</button>
+        </div>
+        <p class="pa-note" id="cam-mode-info"></p>
+      </div>
       <div class="actions">
         <button class="btn" data-capture="photo.png">Photo PNG</button>
         <button class="btn" data-capture="photo.fits">Photo FITS</button>

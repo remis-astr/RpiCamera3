@@ -70,6 +70,117 @@ $("exp-slider").addEventListener("input", (e) => {
   const v = parseFloat(e.target.value); $("exp-value").textContent = v; sendExp(v);
 });
 
+// ── Balance des blancs (gains ISP rouge/bleu, au dixième) ──────────────
+const sendWB = throttledPost("/api/control/wb", () => ({
+  red: Math.round(parseFloat($("wb-r").value) * 10) / 10,
+  blue: Math.round(parseFloat($("wb-b").value) * 10) / 10,
+}));
+[["wb-r", "wb-r-v"], ["wb-b", "wb-b-v"]].forEach(([s, v]) =>
+  $(s).addEventListener("input", (e) => { $(v).textContent = Number(e.target.value).toFixed(1); sendWB(); }));
+
+// ── Mode capteur et fenêtre crop ────────────────────────────────────────
+// Les modes crop du capteur ont une fenêtre déplaçable sur toute la
+// matrice (décalage depuis le centre, en px natifs). Sur l'aperçu, un
+// rectangle tracé choisit le plus petit crop qui le contient, centré
+// dessus ; en crop, un simple clic recentre la fenêtre sur ce point.
+let camSt = null;
+const modeInfo = (name) => camSt && camSt.raw_modes_info.find((m) => m.name === name);
+function modeLabel(m) {
+  if (m.sensor_crop) return `Crop ${m.width}×${m.height}`;
+  return m.binned ? `Plein champ, binning 2×2 (${m.width}×${m.height})` : `Plein champ natif (${m.width}×${m.height})`;
+}
+function showCamStatus(s) {
+  if (!s || s.error) { $("cam-mode-info").textContent = s && s.error ? "⚠ " + s.error : ""; return; }
+  camSt = s;
+  const sel = $("cam-mode");
+  if (sel.options.length !== s.raw_modes_info.length) {
+    sel.innerHTML = "";
+    for (const m of s.raw_modes_info) sel.add(new Option(modeLabel(m), m.name));
+  }
+  sel.value = s.raw_mode;
+  const m = modeInfo(s.raw_mode);
+  $("crop-tools").hidden = !s.crop_movable;
+  $("crop-center").disabled = !m.sensor_crop;
+  const [ox, oy] = s.crop_offset;
+  const sgn = (v) => (v > 0 ? "+" : "") + v;
+  $("cam-mode-info").textContent = m.sensor_crop ? `Fenêtre décalée de X ${sgn(ox)} / Y ${sgn(oy)} px depuis le centre` : "";
+  for (const [id, k] of [["wb-r", "wb_red"], ["wb-b", "wb_blue"]]) {
+    $(id).value = s[k]; $(id + "-v").textContent = Number(s[k]).toFixed(1);
+  }
+  $("gain-slider").value = s.gain; $("gain-value").textContent = Number(s.gain).toFixed(1);
+  $("exp-slider").value = s.exposure_ms; $("exp-value").textContent = Math.round(s.exposure_ms);
+}
+async function camPost(path, body) {
+  $("cam-mode-info").textContent = "Relance du flux caméra…";
+  const r = await api("/api/control/" + path, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  showCamStatus(r);
+  $("preview").src = "/preview.mjpeg?t=" + Date.now();   // nouvelle taille d'image
+  return r;
+}
+api("/api/control/status").then(showCamStatus).catch(() => {});
+$("cam-mode").addEventListener("change", () => camPost("mode", { name: $("cam-mode").value }));
+$("crop-center").addEventListener("click", () => camPost("crop", { x: 0, y: 0 }));
+
+let cropDrawing = false, cropStart = null;
+$("crop-draw").addEventListener("click", () => {
+  cropDrawing = !cropDrawing;
+  $("crop-draw").classList.toggle("on", cropDrawing);
+  $("preview-wrap").classList.toggle("crop-drawing", cropDrawing);
+});
+(() => {
+  const wrap = $("preview-wrap"), img = $("preview");
+  const rect = document.createElement("div");
+  rect.id = "crop-rect";
+  wrap.appendChild(rect);
+  const local = (e) => { const w = wrap.getBoundingClientRect(); return { x: e.clientX - w.left, y: e.clientY - w.top }; };
+  wrap.addEventListener("pointerdown", (e) => {
+    if (!cropDrawing || !camSt) return;
+    e.preventDefault();
+    wrap.setPointerCapture(e.pointerId);
+    cropStart = local(e);
+  });
+  wrap.addEventListener("pointermove", (e) => {
+    if (!cropStart) return;
+    const p = local(e);
+    Object.assign(rect.style, { display: "block",
+      left: Math.min(p.x, cropStart.x) + "px", top: Math.min(p.y, cropStart.y) + "px",
+      width: Math.abs(p.x - cropStart.x) + "px", height: Math.abs(p.y - cropStart.y) + "px" });
+  });
+  wrap.addEventListener("pointerup", (e) => {
+    if (!cropStart) return;
+    const a = cropStart, b = local(e);
+    cropStart = null;
+    rect.style.display = "none";
+    const box = imageBox(img, wrap);
+    if (!box) return;
+    // écran → pixels de l'image affichée → pixels natifs depuis le centre
+    const cur = modeInfo(camSt.raw_mode);
+    const [sw, sh] = camSt.sensor_size;
+    const scale = cur.sensor_crop ? 1 : sw / box.nw;
+    const toImg = (p) => ({ x: (p.x - box.x) / box.k, y: (p.y - box.y) / box.k });
+    const ia = toImg(a), ib = toImg(b);
+    const cx = (ia.x + ib.x) / 2, cy = (ia.y + ib.y) / 2;
+    const [ox, oy] = camSt.crop_offset;
+    const off = cur.sensor_crop
+      ? { x: Math.round(ox + cx - box.nw / 2), y: Math.round(oy + cy - box.nh / 2) }
+      : { x: Math.round(cx * scale - sw / 2), y: Math.round(cy * scale - sh / 2) };
+    const rw = Math.abs(ib.x - ia.x) * scale, rh = Math.abs(ib.y - ia.y) * scale;
+    let target;
+    if (Math.abs(b.x - a.x) < 8 && Math.abs(b.y - a.y) < 8) {
+      // simple clic : recentre le crop courant (sans effet en plein champ)
+      if (!cur.sensor_crop) { $("cam-mode-info").textContent = "Tracer un rectangle pour choisir la zone"; return; }
+      target = cur;
+    } else {
+      target = camSt.raw_modes_info.filter((m) => m.sensor_crop && m.width >= rw && m.height >= rh)
+        .sort((m, n) => m.width * m.height - n.width * n.height)[0];
+      if (!target) { $("cam-mode-info").textContent = "Zone plus grande que le plus grand crop : restez en plein champ"; return; }
+    }
+    camPost("crop", { x: off.x, y: off.y, mode: target.name });
+  });
+})();
+
 // ── Capture photo ───────────────────────────────────────────────────────
 document.querySelectorAll("[data-capture]").forEach((b) => {
   b.addEventListener("click", async () => {

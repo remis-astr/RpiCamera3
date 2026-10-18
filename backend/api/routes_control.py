@@ -1,14 +1,22 @@
 """Réglages fins des paramètres de capture.
 
-Gain et balance RVB réglables au dixième (demande explicite : les anciens
-pas entiers de Rpicamera2 étaient trop grossiers pour l'ajustement fin en
-ciel profond). Tout passe par des float, validés à une décimale par
+Gain et balance des blancs réglables au dixième (demande explicite : les
+anciens pas entiers de Rpicamera2 étaient trop grossiers pour l'ajustement
+fin en ciel profond). Tout passe par des float, validés à une décimale par
 Pydantic plutôt que silencieusement arrondis par l'appelant.
+
+Mode capteur et position du crop relancent le flux caméra : refusés tant
+qu'un enregistrement ou un mode de traitement (Lucky, Live, JSK) l'utilise.
 """
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+
+from backend.api.routes_recording import _busy as _recording_busy
 
 router = APIRouter(prefix="/api/control")
 
@@ -21,10 +29,30 @@ class ExposureRequest(BaseModel):
     exposure_us: int = Field(..., ge=0)
 
 
-class RGBBalanceRequest(BaseModel):
-    r: float = Field(..., ge=0.0, multiple_of=0.1)
-    g: float = Field(..., ge=0.0, multiple_of=0.1)
-    b: float = Field(..., ge=0.0, multiple_of=0.1)
+class WBRequest(BaseModel):
+    red: float = Field(..., ge=0.1, le=8.0, multiple_of=0.1)
+    blue: float = Field(..., ge=0.1, le=8.0, multiple_of=0.1)
+
+
+class ModeRequest(BaseModel):
+    name: str
+
+
+class CropRequest(BaseModel):
+    x: int                        # décalage depuis le centre, px natifs
+    y: int
+    mode: str | None = None       # mode crop à prendre (défaut : le courant)
+
+
+def _camera_user(request: Request) -> str | None:
+    """Qui utilise le flux caméra en ce moment (None = libre)."""
+    if _recording_busy(request):
+        return "enregistrement"
+    for attr, name in (("lucky", "Lucky"), ("livestack", "Live"), ("jsk", "JSK")):
+        ctrl = getattr(request.app.state, attr, None)
+        if ctrl is not None and ctrl.mode == "live":
+            return name
+    return None
 
 
 @router.post("/gain")
@@ -41,10 +69,41 @@ async def set_exposure(body: ExposureRequest, request: Request) -> dict:
     return {"exposure_us": body.exposure_us}
 
 
-@router.post("/rgb-balance")
-async def set_rgb_balance(body: RGBBalanceRequest, request: Request) -> dict:
-    # La balance RVB au dixième est consommée par les pipelines Halide de
-    # debayer/stretch (modes/*), pas par picamera2 directement — stockée en
-    # état partagé, chaque mode la lit à son prochain cycle de traitement.
-    request.app.state.rgb_balance = (body.r, body.g, body.b)
-    return {"rgb_balance": request.app.state.rgb_balance}
+@router.post("/wb")
+async def set_wb(body: WBRequest, request: Request) -> dict:
+    """Gains rouge/bleu de l'ISP : aperçu, PNG, H264. Le RAW (FITS, SER,
+    empilements) n'en dépend pas."""
+    camera = request.app.state.camera
+    camera.set_wb(body.red, body.blue)
+    return {"wb_red": camera.wb_red, "wb_blue": camera.wb_blue}
+
+
+@router.get("/status")
+async def status(request: Request) -> dict:
+    return request.app.state.camera.status()
+
+
+@router.post("/mode")
+async def set_mode(body: ModeRequest, request: Request) -> JSONResponse:
+    user = _camera_user(request)
+    if user:
+        return JSONResponse({"error": f"caméra utilisée ({user})"}, status_code=409)
+    camera = request.app.state.camera
+    try:
+        await asyncio.get_event_loop().run_in_executor(None, camera.set_mode, body.name)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=422)
+    return JSONResponse(camera.status())
+
+
+@router.post("/crop")
+async def set_crop(body: CropRequest, request: Request) -> JSONResponse:
+    user = _camera_user(request)
+    if user:
+        return JSONResponse({"error": f"caméra utilisée ({user})"}, status_code=409)
+    camera = request.app.state.camera
+    try:
+        await asyncio.get_event_loop().run_in_executor(None, camera.set_crop, body.x, body.y, body.mode)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=422)
+    return JSONResponse(camera.status())
