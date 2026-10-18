@@ -44,3 +44,31 @@ def write_fits(data: np.ndarray, meta, black_level: int | None = None) -> bytes:
     raw_i16 = (data.astype(np.int32) - 32768).astype(np.int16).astype(">i2").tobytes()
     raw_i16 += b"\x00" * ((2880 - len(raw_i16) % 2880) % 2880)
     return hdr + raw_i16
+
+
+def write_stack_fits(path, rgb: np.ndarray, full_scale: float = 65535.0,
+                     **header) -> None:
+    """Écrit un stack RGB linéaire en FITS float32 (3, H, W) normalisé [0,1].
+
+    C'est la sortie « retraitable » des modes de stacking (Siril/PixInsight
+    lisent du float32 en [0,1]) — le PNG, lui, n'est que l'aperçu étiré.
+    `full_scale` est la valeur d'entrée ramenée à 1.0 ; si le stack la
+    dépasse, on normalise par son maximum (toujours linéaire, facteur noté
+    dans FULLSCAL). Les `header` en plus deviennent des mots-clés FITS.
+    """
+    from datetime import datetime, timezone
+
+    from astropy.io import fits as _fits
+
+    data = np.asarray(rgb, dtype=np.float32)
+    scale = max(float(full_scale), float(np.nanmax(data)) if data.size else 1.0, 1e-6)
+    cube = np.ascontiguousarray(np.transpose(np.clip(data / scale, 0.0, 1.0), (2, 0, 1)))
+    hdu = _fits.PrimaryHDU(cube)
+    h = hdu.header
+    h["FULLSCAL"] = (scale, "valeur d'entree ramenee a 1.0")
+    h["DATE"] = (datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"), "UTC creation")
+    h["SWCREATE"] = "Rpicamera3"
+    for key, val in header.items():
+        if val is not None:
+            h[key.upper()[:8]] = val
+    hdu.writeto(str(path), overwrite=True)

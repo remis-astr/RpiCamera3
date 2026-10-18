@@ -22,7 +22,7 @@ import numpy as np
 from backend.capture.ser import SerReader
 from backend.modes.live_stack.config import LiveStackConfig
 from backend.modes.live_stack.engine import LiveStackEngine
-from backend.modes.lucky_stack.controller import stretch_for_display
+from backend.processing.stretch import StretchParams, histogram, stretch_u8
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +41,10 @@ class LiveStackController:
         # Dernier stack float (non étiré) — relu par le mode Galaxy, qui
         # applique son filtre de structure sur le stack en cours.
         self.last_rgb: np.ndarray | None = None
+        # Étirement d'affichage propre au Live Stack (réglable à chaud ; ne
+        # touche que l'aperçu/PNG, jamais le stack ni le FITS linéaires)
+        self.stretch = StretchParams()
+        self.hist: list[int] = []
         self.progress = {"seen": 0, "stacked": 0, "rejected": 0, "total": 0}
 
     # ── Live ─────────────────────────────────────────────────────────────
@@ -117,23 +121,49 @@ class LiveStackController:
         if state.stack_rgb is not None:
             self.last_rgb = state.stack_rgb
         if state.stack_rgb is not None and self.progress["seen"] % 2 == 0:
-            jpeg = stretch_for_display(state.stack_rgb)
-            with self._lock:
-                self.last_jpeg = jpeg
+            self._render(state.stack_rgb)
+
+    def _render(self, rgb: np.ndarray) -> np.ndarray:
+        """Étire le stack avec les réglages courants → aperçu JPEG + histo."""
+        img8 = stretch_u8(rgb, self.stretch)
+        bgr = cv2.cvtColor(img8, cv2.COLOR_RGB2BGR)
+        ok, buf = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        with self._lock:
+            if ok:
+                self.last_jpeg = buf.tobytes()
+            self.hist = histogram(img8)
+        return bgr
+
+    def set_stretch(self, **kwargs) -> dict:
+        """Change l'étirement et ré-affiche tout de suite le dernier stack
+        (utile aussi une fois l'empilement arrêté)."""
+        self.stretch.update(**kwargs)
+        rgb = self.last_rgb
+        if rgb is not None:
+            self._render(rgb)
+        return self.stretch.as_dict()
 
     def save(self) -> dict:
-        with self._lock:
-            jpeg = self.last_jpeg
-        if jpeg is None:
+        """PNG étiré (réglages courants) + FITS RGB float32 linéaire."""
+        rgb = self.last_rgb
+        if rgb is None:
             raise RuntimeError("aucun stack à sauver")
+        from backend.capture.fits_writer import write_stack_fits
+
         png_path = self.storage.stack_path("live", "png")
-        cv2.imwrite(str(png_path), cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR))
-        return {"png": str(png_path.relative_to(self.storage.base))}
+        cv2.imwrite(str(png_path), cv2.cvtColor(stretch_u8(rgb, self.stretch), cv2.COLOR_RGB2BGR))
+        fits_path = png_path.with_suffix(".fits")
+        # Échelle d'entrée : [0,65535] en live (MSB ×16), ÷16/bl_scale en rejeu
+        write_stack_fits(fits_path, rgb, full_scale=65535.0 * self.bl_scale / 16.0,
+                         nstack=self.progress["stacked"], stackmod="live")
+        return {"png": str(png_path.relative_to(self.storage.base)),
+                "fits": str(fits_path.relative_to(self.storage.base))}
 
     def status(self) -> dict:
         return {"mode": self.mode, "active": self.mode is not None,
                 "progress": dict(self.progress),
-                "accepted": self.engine.accepted, "rejected": self.engine.rejected}
+                "accepted": self.engine.accepted, "rejected": self.engine.rejected,
+                "stretch": self.stretch.as_dict(), "hist": self.hist}
 
     def stop(self) -> None:
         self._stop.set()
@@ -146,4 +176,5 @@ class LiveStackController:
         self.engine.reset()
         self.last_jpeg = None
         self.last_rgb = None
+        self.hist = []
         self.progress = {"seen": 0, "stacked": 0, "rejected": 0, "total": 0}

@@ -202,10 +202,55 @@ $("ls-replay").addEventListener("click", () => {
   if (!rel) { $("ls-status").textContent = "Choisir une source"; return; }
   livePost("replay", { rel, bl_scale: 1.0, ...liveParams() });
 });
+// Étirement : libellés en direct, envoi au relâchement, ré-affichage immédiat
+// côté serveur (même après l'arrêt de l'empilement).
+const LS_ST = { black: 1, white: 2, gamma: 2, asinh: 0, D: 2, b: 2, SP: 3, LP: 3, HP: 3 };
+function lsStretchVisible() {
+  const m = $("ls-st-method").value;
+  document.querySelectorAll("#ls-stretch [data-for]").forEach((d) => d.hidden = d.dataset.for !== m);
+}
+function lsShowStretch(p) {
+  if (!p) return;
+  $("ls-st-method").value = p.method;
+  const map = { black: "black_pct", white: "white_pct", gamma: "gamma", asinh: "asinh_factor",
+    D: "ghs_D", b: "ghs_b", SP: "ghs_SP", LP: "ghs_LP", HP: "ghs_HP" };
+  for (const [id, k] of Object.entries(map)) {
+    $("ls-st-" + id).value = p[k];
+    $("ls-st-" + id + "-v").textContent = Number(p[k]).toFixed(LS_ST[id]);
+  }
+  lsStretchVisible();
+}
+async function lsStretchPost(body) {
+  const r = await api("/api/live/stretch", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  if (r.detail) { $("ls-status").textContent = "⚠ réglage refusé"; return; }
+  lsShowStretch(r.stretch);
+  $("livestk-stack").src = "/api/live/stack.jpg?t=" + Date.now();
+}
+Object.keys(LS_ST).forEach((id) => {
+  const el = $("ls-st-" + id);
+  el.addEventListener("input", () => $("ls-st-" + id + "-v").textContent = Number(el.value).toFixed(LS_ST[id]));
+  el.addEventListener("change", () => lsStretchPost({ [el.dataset.key]: parseFloat(el.value) }));
+});
+$("ls-st-method").addEventListener("change", () => { lsStretchVisible(); lsStretchPost({ method: $("ls-st-method").value }); });
+lsStretchVisible();
+function drawLiveHist(h) {
+  const c = $("ls-hist"), g = c.getContext("2d");
+  g.clearRect(0, 0, c.width, c.height);
+  if (!h || !h.length) return;
+  const mx = Math.max(...h.slice(1, -1), 1), bw = c.width / h.length;
+  g.fillStyle = getComputedStyle(document.body).getPropertyValue("--accent");
+  h.forEach((v, i) => { const hh = Math.min(1, v / mx) * c.height; g.fillRect(i * bw, c.height - hh, bw - 1, hh); });
+}
+let lsStretchSynced = false;
+
 async function liveRefresh() {
   if (!$("view-live").classList.contains("active")) return;
   try {
     const s = await api("/api/live/status");
+    if (!lsStretchSynced) { lsShowStretch(s.stretch); lsStretchSynced = true; }
+    drawLiveHist(s.hist);
     const p = s.progress || {};
     $("ls-status").textContent = `${s.mode || "arrêté"} — ${p.seen || 0}` +
       (p.total ? "/" + p.total : "") + ` vues, ${p.stacked || 0} empilées, ${p.rejected || 0} rejetées`;

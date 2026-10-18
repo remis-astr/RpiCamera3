@@ -24,7 +24,7 @@ import cv2
 import numpy as np
 
 from backend.modes.galaxy.filter import GALAXY_PRESETS, GalaxyEnhancer
-from backend.modes.lucky_stack.controller import stretch_to_u8
+from backend.processing.stretch import StretchParams, stretch_u8
 
 log = logging.getLogger(__name__)
 
@@ -43,7 +43,7 @@ def load_image_bgr(path: Path) -> np.ndarray:
             data = np.transpose(data, (1, 2, 0))
         if data.ndim == 2:
             data = np.repeat(data[:, :, None], 3, axis=2)
-        return cv2.cvtColor(stretch_to_u8(data), cv2.COLOR_RGB2BGR)
+        return cv2.cvtColor(stretch_u8(data, StretchParams()), cv2.COLOR_RGB2BGR)
     img = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
     if img is None:
         raise ValueError(f"image illisible: {path.name}")
@@ -53,7 +53,7 @@ def load_image_bgr(path: Path) -> np.ndarray:
         img = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
     if img.dtype != np.uint8:   # PNG 16 bits : étirement comme l'affichage
         rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB).astype(np.float32)
-        img = cv2.cvtColor(stretch_to_u8(rgb), cv2.COLOR_RGB2BGR)
+        img = cv2.cvtColor(stretch_u8(rgb, StretchParams()), cv2.COLOR_RGB2BGR)
     return img
 
 
@@ -80,6 +80,7 @@ class GalaxyController:
         self.source_name: str | None = None
         self._base: np.ndarray | None = None  # BGR uint8 avant filtre
         self._live_seen = -1                  # nb empilées déjà traité (live)
+        self._live_stretch: tuple | None = None  # étirement Live déjà traité
         self._dirty = False
         self.result: np.ndarray | None = None
         self.before_jpeg: bytes | None = None
@@ -126,6 +127,7 @@ class GalaxyController:
             self.source, self.source_name = "live", "Live Stack"
             self._base = None
             self._live_seen = -1
+            self._live_stretch = None
         self._ensure_thread()
         self._wake.set()
 
@@ -149,19 +151,24 @@ class GalaxyController:
             self._thread.start()
 
     def _poll_live(self) -> None:
-        """Relit le stack Live s'il a progressé depuis le dernier passage."""
+        """Relit le stack Live s'il a progressé (ou si son étirement a changé)
+        depuis le dernier passage."""
         ls = self._livestack_getter() if self._livestack_getter else None
         if ls is None:
             return
         n = ls.progress.get("stacked", 0)
         rgb = ls.last_rgb
-        if rgb is None or n == self._live_seen:
+        stretch = tuple(ls.stretch.as_dict().values())
+        if rgb is None or (n == self._live_seen and stretch == self._live_stretch):
             return
-        img = cv2.cvtColor(stretch_to_u8(rgb), cv2.COLOR_RGB2BGR)
+        # Même étirement que l'aperçu du Live Stack : on filtre ce que
+        # l'utilisateur a réglé et voit là-bas.
+        img = cv2.cvtColor(stretch_u8(rgb, ls.stretch), cv2.COLOR_RGB2BGR)
         with self._lock:
             if self.source != "live":
                 return
             self._live_seen = n
+            self._live_stretch = stretch
             self._base = img
             self.before_jpeg = _jpeg(img)
             self._dirty = True

@@ -130,6 +130,12 @@ réglable à chaud (thread qui ne retraite qu'au changement), comparaison avant/
 - **Acquisition de base** : Photo (PNG+FITS), Vidéo (RAW12→SER avec
   justification 12-bit correcte, H.264/MJPEG), Timelapse, AllSky (auto-gain)
   — toutes faites, testées sur IMX585 réel, branchées à des routes + UI.
+- **Sauvegarde des stacks** (Lucky, Live) : PNG étiré (aperçu) + FITS RGB
+  float32 linéaire normalisé [0,1] (3,H,W), NSTACK/FULLSCAL en en-tête —
+  retraitable dans Siril/PixInsight.
+- **Étirement** (`backend/processing/stretch.py`) : gamma, asinh, GHS porté de
+  Rpicamera2 (courbes identiques à 1e-7), appliqué par LUT : ~110 ms en 1080p
+  contre ~1,1 s pour le GHS par pixel. Réglages propres à chaque mode.
 - **SER** : lecture/écriture complète (mono/Bayer/RGB, round-trip RAW12
   vérifié) — alimente le rejeu Lucky/Live.
 - **Stockage local centralisé** (`backend/storage.py`) : arborescence datée
@@ -141,9 +147,9 @@ réglable à chaud (thread qui ne retraite qu'au changement), comparaison avant/
 
 - **Polar Align** : cœur validé ; manque l'UI web (ancienne en Pygame) et le
   plate-solving ASTAP qui fournit les captures.
-- **Stretch avancé** : l'affichage des stacks utilise un étirement percentile+
-  gamma simple ; le GHS/asinh (stretch.py de Rpicamera2) reste à porter comme
-  étage partagé `backend/processing/`.
+- **Stretch réglable dans Lucky et Galaxy** : le module `backend/processing/stretch.py`
+  (gamma/asinh/GHS, LUT) est branché avec curseurs dans Live Stack seulement ;
+  Lucky garde l'étirement fixe percentile+gamma, Galaxy suit celui du Live.
 - **Déploiement** : overlay AP/systemd/DHCP écrit (`deploy/`) mais pas appliqué
   ni testé sur le Pi de terrain. Overlay réseau complet de Multicam (bascule
   auto AP/client, USB-gadget, relais nftables M8S) à reprendre si besoin.

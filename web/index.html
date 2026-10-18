@@ -134,6 +134,39 @@
         <label>Étoiles min <span id="ls-stars-v">10</span></label>
         <input type="range" id="ls-stars" min="3" max="50" step="1" value="10">
       </div>
+      <fieldset class="rec" id="ls-stretch">
+        <legend>Étirement (affichage + PNG)</legend>
+        <canvas id="ls-hist" width="256" height="48"></canvas>
+        <select id="ls-st-method">
+          <option value="gamma">Percentile + gamma</option>
+          <option value="asinh">Asinh</option>
+          <option value="ghs">GHS</option>
+        </select>
+        <label>Point noir <span id="ls-st-black-v">1.0</span> %</label>
+        <input type="range" id="ls-st-black" min="0" max="20" step="0.1" value="1.0" data-key="black_pct">
+        <label>Point blanc <span id="ls-st-white-v">99.8</span> %</label>
+        <input type="range" id="ls-st-white" min="90" max="100" step="0.05" value="99.8" data-key="white_pct">
+        <div data-for="gamma">
+          <label>Gamma <span id="ls-st-gamma-v">0.50</span></label>
+          <input type="range" id="ls-st-gamma" min="0.1" max="1.5" step="0.01" value="0.5" data-key="gamma">
+        </div>
+        <div data-for="asinh">
+          <label>Force asinh <span id="ls-st-asinh-v">10</span></label>
+          <input type="range" id="ls-st-asinh" min="1" max="200" step="1" value="10" data-key="asinh_factor">
+        </div>
+        <div data-for="ghs">
+          <label>Force D <span id="ls-st-D-v">3.00</span></label>
+          <input type="range" id="ls-st-D" min="0" max="10" step="0.05" value="3" data-key="ghs_D">
+          <label>Intensité locale b <span id="ls-st-b-v">0.13</span></label>
+          <input type="range" id="ls-st-b" min="-5" max="20" step="0.01" value="0.13" data-key="ghs_b">
+          <label>Point de symétrie SP <span id="ls-st-SP-v">0.20</span></label>
+          <input type="range" id="ls-st-SP" min="0" max="1" step="0.005" value="0.2" data-key="ghs_SP">
+          <label>Protection ombres LP <span id="ls-st-LP-v">0.00</span></label>
+          <input type="range" id="ls-st-LP" min="0" max="1" step="0.005" value="0" data-key="ghs_LP">
+          <label>Protection hautes lumières HP <span id="ls-st-HP-v">1.00</span></label>
+          <input type="range" id="ls-st-HP" min="0" max="1" step="0.005" value="1" data-key="ghs_HP">
+        </div>
+      </fieldset>
       <div class="actions">
         <button class="btn" id="ls-live">▶ Live</button>
         <button class="btn stop" id="ls-stop">■ Stop</button>

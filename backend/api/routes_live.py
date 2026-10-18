@@ -64,6 +64,26 @@ async def start_replay(body: ReplayBody, request: Request) -> JSONResponse:
     return JSONResponse({"started": "replay", "source": path.name})
 
 
+class StretchBody(BaseModel):
+    method: str | None = Field(None, pattern="^(gamma|asinh|ghs)$")
+    black_pct: float | None = Field(None, ge=0.0, le=50.0)
+    white_pct: float | None = Field(None, ge=50.0, le=100.0)
+    gamma: float | None = Field(None, ge=0.1, le=3.0)
+    asinh_factor: float | None = Field(None, ge=1.0, le=500.0)
+    ghs_D: float | None = Field(None, ge=0.0, le=10.0)
+    ghs_b: float | None = Field(None, ge=-5.0, le=20.0)
+    ghs_SP: float | None = Field(None, ge=0.0, le=1.0)
+    ghs_LP: float | None = Field(None, ge=0.0, le=1.0)
+    ghs_HP: float | None = Field(None, ge=0.0, le=1.0)
+
+
+@router.post("/stretch")
+async def stretch(body: StretchBody, request: Request) -> JSONResponse:
+    """Étirement d'affichage du stack (aperçu + PNG) — ré-affiche aussitôt."""
+    params = _controller(request).set_stretch(**body.model_dump())
+    return JSONResponse({"stretch": params})
+
+
 @router.post("/stop")
 async def stop(request: Request) -> JSONResponse:
     ctrl = _controller(request)

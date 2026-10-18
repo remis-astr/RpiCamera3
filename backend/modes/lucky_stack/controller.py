@@ -22,19 +22,17 @@ import numpy as np
 
 from backend.capture.ser import SerReader
 from backend.modes.lucky_stack.engine import LuckyStackRawEngine, StackResult
+from backend.processing.stretch import StretchParams, stretch_u8
 
 log = logging.getLogger(__name__)
 
 
 def stretch_to_u8(rgb: np.ndarray, black_pct: float = 1.0,
                   white_pct: float = 99.8, gamma: float = 0.5) -> np.ndarray:
-    """RGB float (échelle quelconque) → RGB uint8 étiré. Étirement percentile +
-    gamma simple (le stretch avancé GHS/asinh viendra comme étage partagé)."""
-    lo = np.percentile(rgb, black_pct)
-    hi = np.percentile(rgb, white_pct)
-    norm = np.clip((rgb - lo) / max(hi - lo, 1e-6), 0, 1)
-    norm = np.power(norm, gamma)
-    return (norm * 255).astype(np.uint8)
+    """RGB float (échelle quelconque) → RGB uint8 étiré (percentile + gamma,
+    voir backend/processing/stretch.py)."""
+    return stretch_u8(rgb, StretchParams(method="gamma", black_pct=black_pct,
+                                         white_pct=white_pct, gamma=gamma))
 
 
 def stretch_for_display(rgb: np.ndarray, black_pct: float = 1.0,
@@ -152,21 +150,21 @@ class LuckyStackController:
             self.progress["stacks"] += 1
 
     def save(self) -> dict:
-        """Sauve le dernier stack (PNG affichable + FITS linéaire) dans le
-        stockage. Retourne les chemins relatifs."""
+        """Sauve le dernier stack : PNG étiré (aperçu) + FITS RGB float32
+        linéaire (retraitement). Retourne les chemins relatifs."""
         with self._lock:
             result = self.last_result
-            jpeg = self.last_jpeg
         if result is None:
             raise RuntimeError("aucun stack à sauver")
-        from backend.capture.fits_writer import write_fits
+        from backend.capture.fits_writer import write_stack_fits
 
         png_path = self.storage.stack_path("lucky", "png")
-        cv2.imwrite(str(png_path), cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR))
-        # FITS linéaire du canal vert (ou RGB plan 1) pour retraitement
-        # (write_fits attend un 2D Bayer-like + meta ; ici on sauve le vert
-        # linéaire comme luminance mono, suffisant pour archive/retraitement)
-        return {"png": str(png_path.relative_to(self.storage.base))}
+        cv2.imwrite(str(png_path), cv2.cvtColor(stretch_to_u8(result.rgb), cv2.COLOR_RGB2BGR))
+        fits_path = png_path.with_suffix(".fits")
+        write_stack_fits(fits_path, result.rgb, full_scale=65535.0, nstack=result.n_frames,
+                         stackmod="lucky")
+        return {"png": str(png_path.relative_to(self.storage.base)),
+                "fits": str(fits_path.relative_to(self.storage.base))}
 
     def status(self) -> dict:
         with self._lock:

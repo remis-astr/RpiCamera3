@@ -72,7 +72,7 @@ main { flex: 1 1 auto; min-height: 0; position: relative; }
 }
 .btn:active { background: #333; }
 .btn.stop { color: #f66; border-color: #622; }
-.rec { border: 1px solid #333; border-radius: 0.4rem; margin: 0; padding: 0.5rem; }
+.rec { border: 1px solid #333; border-radius: 0.4rem; margin: 0; padding: 0.5rem; min-width: 0; }
 .rec legend { color: var(--dim); font-size: 0.8rem; padding: 0 0.3rem; }
 .rec label { font-size: 0.8rem; display: block; margin-bottom: 0.3rem; }
 .rec input[type=number] { width: 4rem; background: #000; color: var(--fg); border: 1px solid #333; border-radius: 0.3rem; padding: 0.3rem; }
@@ -126,3 +126,9 @@ main { flex: 1 1 auto; min-height: 0; position: relative; }
 .cl-rng input { flex: 1; min-width: 0; height: 1.8rem; }
 /* Image de mode pas encore chargée : pas d'icône d'image cassée */
 #lucky-stack:not([src]), #livestk-stack:not([src]), #jsk-image:not([src]), #gx-image:not([src]), #cl-image:not([src]) { visibility: hidden; }
+/* Étirement Live : histogramme + curseurs de la méthode active seulement */
+#ls-hist { width: 100%; height: 48px; background: #000; border-radius: 0.3rem; display: block; margin-bottom: 0.4rem; }
+#ls-st-method { width: 100%; background: #000; color: var(--fg); border: 1px solid #333; border-radius: 0.3rem; padding: 0.4rem; margin-bottom: 0.4rem; }
+#ls-stretch input[type=range] { width: 100%; height: 1.8rem; }
+/* Listes de fichiers : les noms longs ne doivent pas élargir le panneau */
+.rec select { width: 100%; max-width: 100%; background: #000; color: var(--fg); border: 1px solid #333; border-radius: 0.3rem; padding: 0.4rem; margin-bottom: 0.4rem; }
