@@ -224,8 +224,12 @@ class PreselectStream:
             meta = request.get_metadata()
             with MappedArray(request, "raw") as m:
                 w, h = mode.delivered_size
-                raw = m.array.view(np.uint16)[:h, :w]   # octets (h, stride) → uint16
-                box = _center_box(w, h, self.roi)
+                raw = m.array.view(np.uint16)[:h, :mode.size[0]]   # octets (h, stride) → uint16
+                # Modes à crop_width (IMX327 540p/480p) : le RAW n'est pas encore
+                # recadré ici — décaler la boîte d'autant (comme Multicam).
+                box = list(_center_box(w, h, self.roi))
+                box[0] += (mode.size[0] - w) // 2
+                box = tuple(box)
                 score = _sharpness(_green_msb8(raw, box, cam.bayer_pattern))
                 if not self.presel.accepts(score):
                     return
