@@ -5,6 +5,7 @@ const api = (path, opts) => fetch(path, opts).then((r) => r.json());
 
 // ── Navigation par onglets ──────────────────────────────────────────────
 function showView(view) {
+  exitFullscreenAll();
   document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
   document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
   $("view-" + view).classList.add("active");
@@ -251,6 +252,62 @@ function wireBrowse(prefix, opts) {
   return state;
 }
 
+// ── Étirement d'affichage (Lucky, Live) ─────────────────────────────────
+// Panneau construit ici (mêmes curseurs dans chaque mode, réglages propres à
+// chaque mode côté serveur). Libellés en direct, envoi au relâchement,
+// ré-affichage immédiat côté serveur, même une fois l'empilement arrêté.
+// L'histogramme est celui de l'image affichée (calculé par la page).
+const ST_FIELDS = [   // id, clé serveur, libellé, min, max, pas, décimales, méthode
+  ["black", "black_pct", "Point noir", 0, 20, 0.1, 1, null, " %"],
+  ["white", "white_pct", "Point blanc", 90, 100, 0.05, 2, null, " %"],
+  ["gamma", "gamma", "Gamma", 0.1, 1.5, 0.01, 2, "gamma"],
+  ["asinh", "asinh_factor", "Force asinh", 1, 200, 1, 0, "asinh"],
+  ["D", "ghs_D", "Force D", 0, 10, 0.05, 2, "ghs"],
+  ["b", "ghs_b", "Intensité locale b", -5, 20, 0.01, 2, "ghs"],
+  ["SP", "ghs_SP", "Point de symétrie SP", 0, 1, 0.005, 3, "ghs"],
+  ["LP", "ghs_LP", "Protection ombres LP", 0, 1, 0.005, 3, "ghs"],
+  ["HP", "ghs_HP", "Protection hautes lumières HP", 0, 1, 0.005, 3, "ghs"],
+];
+function stretchPanel(prefix, mode, imgId) {
+  const box = $(prefix + "-stretch"), id = (k) => `${prefix}-st-${k}`;
+  box.innerHTML = `<legend>${box.dataset.legend}</legend>
+    <canvas class="st-hist" id="${id("hist")}"></canvas>
+    <div class="st-meta" id="${id("meta")}"></div>
+    <select id="${id("method")}">
+      <option value="gamma">Percentile + gamma</option><option value="asinh">Asinh</option><option value="ghs">GHS</option>
+    </select>` + ST_FIELDS.map(([k, , label, mn, mx, step, , m, unit]) =>
+      `<div${m ? ` data-for="${m}"` : ""}><label>${label} <span id="${id(k)}-v"></span>${unit || ""}</label>
+       <input type="range" id="${id(k)}" min="${mn}" max="${mx}" step="${step}"></div>`).join("");
+  const visible = () => box.querySelectorAll("[data-for]").forEach((d) => d.hidden = d.dataset.for !== $(id("method")).value);
+  const show = (p) => {
+    if (!p) return;
+    $(id("method")).value = p.method;
+    for (const [k, key, , , , , dec] of ST_FIELDS) {
+      $(id(k)).value = p[key];
+      $(id(k) + "-v").textContent = Number(p[key]).toFixed(dec);
+    }
+    visible();
+  };
+  const post = async (body) => {
+    const r = await api(`/api/${mode}/stretch`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    if (r.detail) { $(prefix + "-status").textContent = "⚠ réglage refusé"; return; }
+    show(r.stretch);
+    $(imgId).src = `/api/${mode}/stack.jpg?t=${Date.now()}`;
+  };
+  for (const [k, key, , , , , dec] of ST_FIELDS) {
+    const el = $(id(k));
+    el.addEventListener("input", () => $(id(k) + "-v").textContent = Number(el.value).toFixed(dec));
+    el.addEventListener("change", () => post({ [key]: parseFloat(el.value) }));
+  }
+  $(id("method")).addEventListener("change", () => { visible(); post({ method: $(id("method")).value }); });
+  visible();
+  attachHistogram(id("hist"), imgId, id("meta"));
+  let synced = false;
+  return { sync(p) { if (!synced && p) { show(p); synced = true; } } };
+}
+
 // ── Lucky Stack (mode de traitement, fonctionnel) ───────────────────────
 $("lk-buffer").addEventListener("input", (e) => $("lk-buf-v").textContent = e.target.value);
 $("lk-sr").addEventListener("input", (e) => $("lk-sr-v").textContent = e.target.value);
@@ -293,10 +350,13 @@ LK_WAV.forEach((id) => {
   });
 });
 
+const lkStretch = stretchPanel("lk", "lucky", "lucky-stack");
+
 async function luckyRefresh() {
   if (!$("view-lucky").classList.contains("active")) return;
   try {
     const s = await api("/api/lucky/status");
+    lkStretch.sync(s.stretch);
     const p = s.progress || {};
     let txt = `${s.mode || "arrêté"} — ${p.ingested || 0}` + (p.total ? "/" + p.total : "") + ` frames, ${p.stacks || 0} stacks`;
     if (s.last) txt += ` · dernier: ${s.last.n_frames}f ${s.last.n_aps}AP q=${s.last.mean_quality} ${s.last.elapsed_ms}ms`;
@@ -333,55 +393,13 @@ $("ls-replay").addEventListener("click", () => {
   if (!lsPick.ref) { $("ls-status").textContent = "Choisir une vidéo SER ou un dossier de poses (Parcourir…)"; return; }
   livePost("replay", { rel: lsPick.ref, bl_scale: 1.0, ...liveParams() });
 });
-// Étirement : libellés en direct, envoi au relâchement, ré-affichage immédiat
-// côté serveur (même après l'arrêt de l'empilement).
-const LS_ST = { black: 1, white: 2, gamma: 2, asinh: 0, D: 2, b: 2, SP: 3, LP: 3, HP: 3 };
-function lsStretchVisible() {
-  const m = $("ls-st-method").value;
-  document.querySelectorAll("#ls-stretch [data-for]").forEach((d) => d.hidden = d.dataset.for !== m);
-}
-function lsShowStretch(p) {
-  if (!p) return;
-  $("ls-st-method").value = p.method;
-  const map = { black: "black_pct", white: "white_pct", gamma: "gamma", asinh: "asinh_factor",
-    D: "ghs_D", b: "ghs_b", SP: "ghs_SP", LP: "ghs_LP", HP: "ghs_HP" };
-  for (const [id, k] of Object.entries(map)) {
-    $("ls-st-" + id).value = p[k];
-    $("ls-st-" + id + "-v").textContent = Number(p[k]).toFixed(LS_ST[id]);
-  }
-  lsStretchVisible();
-}
-async function lsStretchPost(body) {
-  const r = await api("/api/live/stretch", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-  });
-  if (r.detail) { $("ls-status").textContent = "⚠ réglage refusé"; return; }
-  lsShowStretch(r.stretch);
-  $("livestk-stack").src = "/api/live/stack.jpg?t=" + Date.now();
-}
-Object.keys(LS_ST).forEach((id) => {
-  const el = $("ls-st-" + id);
-  el.addEventListener("input", () => $("ls-st-" + id + "-v").textContent = Number(el.value).toFixed(LS_ST[id]));
-  el.addEventListener("change", () => lsStretchPost({ [el.dataset.key]: parseFloat(el.value) }));
-});
-$("ls-st-method").addEventListener("change", () => { lsStretchVisible(); lsStretchPost({ method: $("ls-st-method").value }); });
-lsStretchVisible();
-function drawLiveHist(h) {
-  const c = $("ls-hist"), g = c.getContext("2d");
-  g.clearRect(0, 0, c.width, c.height);
-  if (!h || !h.length) return;
-  const mx = Math.max(...h.slice(1, -1), 1), bw = c.width / h.length;
-  g.fillStyle = getComputedStyle(document.body).getPropertyValue("--accent");
-  h.forEach((v, i) => { const hh = Math.min(1, v / mx) * c.height; g.fillRect(i * bw, c.height - hh, bw - 1, hh); });
-}
-let lsStretchSynced = false;
+const lsStretch = stretchPanel("ls", "live", "livestk-stack");
 
 async function liveRefresh() {
   if (!$("view-live").classList.contains("active")) return;
   try {
     const s = await api("/api/live/status");
-    if (!lsStretchSynced) { lsShowStretch(s.stretch); lsStretchSynced = true; }
-    drawLiveHist(s.hist);
+    lsStretch.sync(s.stretch);
     const p = s.progress || {};
     const rep = s.report;
     $("ls-status").textContent = `${s.mode || "arrêté"} — ${p.seen || 0}` +
@@ -939,3 +957,13 @@ async function initMiniCam() {
 }
 initMiniCam();
 setInterval(initMiniCam, 10000);
+
+// ── Outils d'affichage (viewer.js) : plein écran, histogramme, mise au point
+attachViewer("preview-wrap", "preview", { focus: true });
+attachViewer("lucky-wrap", "lucky-stack");
+attachViewer("livestk-wrap", "livestk-stack");
+attachViewer("jsk-wrap", "jsk-image", { focus: true });
+attachViewer("gx-wrap", "gx-image");
+attachViewer("cl-wrap", "cl-image", { dblclick: false });   // le placement manuel utilise les clics
+attachViewer("pa-wrap", "pa-image", { hist: false });
+attachViewer("minicam-finder-wrap", "minicam-finder", { focus: true });

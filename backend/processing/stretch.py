@@ -124,9 +124,3 @@ def stretch_u8(rgb: np.ndarray, p: StretchParams | None = None) -> np.ndarray:
     np.clip(idx, 0, LUT_SIZE - 1, out=idx)
     return lut8[idx.astype(np.intp)]
 
-
-def histogram(img8: np.ndarray, bins: int = 64) -> list[int]:
-    """Histogramme de luminance d'une image étirée (pour l'UI)."""
-    lum = img8.mean(axis=2) if img8.ndim == 3 else img8
-    h, _ = np.histogram(lum[::2, ::2], bins=bins, range=(0, 256))
-    return h.tolist()

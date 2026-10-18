@@ -22,7 +22,7 @@ import numpy as np
 from backend.capture.ser import SerReader
 from backend.modes.live_stack.config import LiveStackConfig
 from backend.modes.live_stack.engine import LiveStackEngine
-from backend.processing.stretch import StretchParams, histogram, stretch_u8
+from backend.processing.stretch import StretchParams, stretch_u8
 
 log = logging.getLogger(__name__)
 
@@ -113,7 +113,6 @@ class LiveStackController:
         # Étirement d'affichage propre au Live Stack (réglable à chaud ; ne
         # touche que l'aperçu/PNG, jamais le stack ni le FITS linéaires)
         self.stretch = StretchParams()
-        self.hist: list[int] = []
         self.progress = {"seen": 0, "stacked": 0, "rejected": 0, "total": 0}
 
     # ── Moteur ───────────────────────────────────────────────────────────
@@ -225,14 +224,13 @@ class LiveStackController:
             self._render(state.stack_rgb)
 
     def _render(self, rgb: np.ndarray) -> np.ndarray:
-        """Étire le stack avec les réglages courants → aperçu JPEG + histo."""
+        """Étire le stack avec les réglages courants → aperçu JPEG."""
         img8 = stretch_u8(rgb, self.stretch)
         bgr = cv2.cvtColor(img8, cv2.COLOR_RGB2BGR)
         ok, buf = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 85])
-        with self._lock:
-            if ok:
+        if ok:
+            with self._lock:
                 self.last_jpeg = buf.tobytes()
-            self.hist = histogram(img8)
         return bgr
 
     def set_stretch(self, **kwargs) -> dict:
@@ -271,7 +269,7 @@ class LiveStackController:
                 "accepted": self.engine.accepted, "rejected": self.engine.rejected,
                 "engine": self.engine_name,
                 "report": getattr(self.engine, "last_report", None),
-                "stretch": self.stretch.as_dict(), "hist": self.hist}
+                "stretch": self.stretch.as_dict()}
 
     def release(self) -> None:
         """Libère le moteur (accumulateurs, processus Node du moteur
@@ -292,5 +290,4 @@ class LiveStackController:
         self.engine.reset()
         self.last_jpeg = None
         self.last_rgb = None
-        self.hist = []
         self.progress = {"seen": 0, "stacked": 0, "rejected": 0, "total": 0}

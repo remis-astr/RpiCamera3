@@ -127,10 +127,16 @@ main { flex: 1 1 auto; min-height: 0; position: relative; }
 .cl-rng input { flex: 1; min-width: 0; height: 1.8rem; }
 /* Image de mode pas encore chargée : pas d'icône d'image cassée */
 #lucky-stack:not([src]), #livestk-stack:not([src]), #jsk-image:not([src]), #gx-image:not([src]), #cl-image:not([src]) { visibility: hidden; }
-/* Étirement Live : histogramme + curseurs de la méthode active seulement */
-#ls-hist { width: 100%; height: 48px; background: #000; border-radius: 0.3rem; display: block; margin-bottom: 0.4rem; }
-#ls-st-method { width: 100%; background: #000; color: var(--fg); border: 1px solid #333; border-radius: 0.3rem; padding: 0.4rem; margin-bottom: 0.4rem; }
-#ls-stretch input[type=range], #lk-wav input[type=range] { width: 100%; height: 1.8rem; }
+/* Étirement (Lucky, Live) : histogramme + curseurs de la méthode active seulement */
+.stretch .st-hist { width: 100%; height: 64px; display: block; border-radius: 0.3rem;
+  background: radial-gradient(120% 140% at 50% 100%, #0d1526 0%, #05070c 70%); border: 1px solid #1d2433; }
+body.night .stretch .st-hist { background: #080000; border-color: #300; }
+.st-meta, .vw-meta { display: flex; justify-content: space-between; gap: 0.4rem; font-size: 0.68rem; color: var(--dim);
+  font-variant-numeric: tabular-nums; margin: 0.2rem 0 0.4rem; }
+.st-meta .warn, .vw-meta .warn { color: #fb3; }
+body.night .st-meta .warn, body.night .vw-meta .warn { color: var(--fg); }
+.stretch select { width: 100%; background: #000; color: var(--fg); border: 1px solid #333; border-radius: 0.3rem; padding: 0.4rem; margin-bottom: 0.4rem; }
+.stretch input[type=range], #lk-wav input[type=range] { width: 100%; height: 1.8rem; }
 /* Listes de fichiers : les noms longs ne doivent pas élargir le panneau */
 .rec select { width: 100%; max-width: 100%; background: #000; color: var(--fg); border: 1px solid #333; border-radius: 0.3rem; padding: 0.4rem; margin-bottom: 0.4rem; }
 
@@ -199,3 +205,50 @@ p.pa-note { padding-left: 0; }
 .as-grid select, #as-session { background: #000; color: var(--fg); border: 1px solid #333; border-radius: 0.3rem; padding: 0.25rem; }
 .as-redo { display: flex; flex-direction: column; gap: 0.3rem; margin-top: 0.6rem; border-top: 1px solid #333; padding-top: 0.4rem; }
 #as-session { width: 100%; }
+
+/* Outils d'affichage (viewer.js) — surimpression sur les cadres d'image */
+.vw { position: relative; }
+.vw [hidden] { display: none !important; }
+.vw-tools { position: absolute; top: 0.4rem; right: 0.4rem; z-index: 5; display: flex; gap: 0.3rem; }
+.vw-tools button {
+  width: 2.4rem; height: 2.4rem; border-radius: 50%; border: 1px solid rgba(255,255,255,0.15);
+  background: rgba(8,10,16,0.55); color: var(--accent); line-height: 0; cursor: pointer;
+  display: flex; align-items: center; justify-content: center; padding: 0;
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); opacity: 0.75; transition: opacity 0.2s, background 0.2s;
+}
+.vw-tools button:hover, .vw-tools button.on { opacity: 1; }
+.vw-tools button.on { background: var(--accent); color: #000; }
+.vw-hist {
+  position: absolute; left: 50%; bottom: 0.6rem; transform: translateX(-50%); z-index: 4;
+  width: min(26rem, 88%); padding: 0.45rem 0.55rem 0.1rem; border-radius: 0.7rem;
+  background: linear-gradient(180deg, rgba(14,20,34,0.72), rgba(4,6,12,0.82));
+  border: 1px solid rgba(140,170,255,0.16); box-shadow: 0 6px 24px rgba(0,0,0,0.55);
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); pointer-events: none;
+}
+.vw-hist canvas { width: 100%; height: 76px; display: block; }
+body.night .vw-hist { background: rgba(10,0,0,0.85); border-color: #400; box-shadow: none; }
+.vw-reticle { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 3; }
+.vw.vw-aim { cursor: crosshair; }
+.vw-focus {
+  position: absolute; top: 0.4rem; left: 0.4rem; z-index: 5; display: flex; gap: 0.5rem; padding: 0.45rem;
+  border-radius: 0.7rem; background: rgba(6,8,14,0.78); border: 1px solid rgba(255,255,255,0.12);
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); max-width: calc(100% - 7rem);
+}
+body.night .vw-focus { background: rgba(10,0,0,0.88); border-color: #400; }
+.vw-zoom { width: 120px; height: 120px; border-radius: 0.4rem; background: #000; image-rendering: pixelated; flex: 0 0 auto; }
+.vw-fread { display: flex; flex-direction: column; gap: 0.3rem; min-width: 8rem; justify-content: space-between; }
+.vw-frow { display: flex; align-items: baseline; justify-content: space-between; gap: 0.5rem; }
+.vw-score { font-size: 1.6rem; color: var(--fg); font-variant-numeric: tabular-nums; }
+.vw-peak, .vw-hint { font-size: 0.72rem; color: var(--dim); }
+.vw-bar { height: 0.45rem; border-radius: 0.3rem; background: rgba(255,255,255,0.1); overflow: hidden; }
+.vw-bar i { display: block; height: 100%; width: 0; transition: width 0.12s; }
+.vw-spark { width: 100%; height: 34px; display: block; background: rgba(255,255,255,0.04); border-radius: 0.3rem; }
+.vw-reset { background: #000; color: var(--accent); border: 1px solid #333; border-radius: 0.3rem; font-size: 0.72rem; padding: 0.2rem 0.4rem; }
+/* Plein écran : l'API Fullscreen, ou un cadre fixe (iPhone) */
+.vw:fullscreen, .vw.vw-fs { background: #000; border-radius: 0; display: flex; align-items: center; justify-content: center; }
+.vw.vw-fs { position: fixed !important; inset: 0; z-index: 40; }
+.vw:fullscreen > img, .vw.vw-fs > img { max-width: 100vw; max-height: 100vh; }
+@media (max-width: 760px) {
+  .vw-zoom { width: 84px; height: 84px; }
+  .vw-score { font-size: 1.2rem; }
+}

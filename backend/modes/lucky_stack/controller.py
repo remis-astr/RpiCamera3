@@ -8,7 +8,8 @@ Deux entrées pour le même moteur (LuckyStackRawEngine) :
 
 Le contrôleur gère le cycle de vie (start/stop), reconstruit le stack
 périodiquement (live) ou en fin de fichier (rejeu), produit un JPEG étiré
-pour l'affichage, et sauve le résultat (PNG + FITS) dans le stockage.
+pour l'affichage (ondelettes + étirement réglables), et sauve le résultat
+(PNG + FITS) dans le stockage.
 """
 from __future__ import annotations
 
@@ -28,18 +29,8 @@ from backend.processing.wavelets import apply_wavelets
 log = logging.getLogger(__name__)
 
 
-def stretch_to_u8(rgb: np.ndarray, black_pct: float = 1.0,
-                  white_pct: float = 99.8, gamma: float = 0.5) -> np.ndarray:
-    """RGB float (échelle quelconque) → RGB uint8 étiré (percentile + gamma,
-    voir backend/processing/stretch.py)."""
-    return stretch_u8(rgb, StretchParams(method="gamma", black_pct=black_pct,
-                                         white_pct=white_pct, gamma=gamma))
-
-
-def stretch_for_display(rgb: np.ndarray, black_pct: float = 1.0,
-                        white_pct: float = 99.8, gamma: float = 0.5) -> bytes:
-    """RGB float32 [0,65535] → JPEG 8-bit affichable (voir stretch_to_u8)."""
-    img8 = stretch_to_u8(rgb, black_pct, white_pct, gamma)
+def jpeg_of(img8: np.ndarray) -> bytes:
+    """RGB uint8 → JPEG affichable."""
     ok, buf = cv2.imencode(".jpg", cv2.cvtColor(img8, cv2.COLOR_RGB2BGR),
                            [cv2.IMWRITE_JPEG_QUALITY, 85])
     return buf.tobytes() if ok else b""
@@ -65,6 +56,8 @@ class LuckyStackController:
         # débruitage de la couche 1 en × bruit).
         self.wavelets = [0.0, 0.0, 0.0, 0.0]
         self.wavelet_denoise = 0.0
+        # Étirement d'affichage propre au planétaire (aperçu + PNG, FITS brut)
+        self.stretch = StretchParams()
 
     # ── Live ─────────────────────────────────────────────────────────────
     def start_live(self, camera, restack_interval_s: float = 5.0,
@@ -165,15 +158,24 @@ class LuckyStackController:
     # ── Stack + sauvegarde ───────────────────────────────────────────────
     def _do_stack(self) -> None:
         result = self.engine.build_stack()
-        jpeg = stretch_for_display(self._rendered(result.rgb))
+        jpeg = jpeg_of(self._display_u8(result.rgb))
         with self._lock:
             self.last_result = result
             self.last_jpeg = jpeg
             self.progress["stacks"] += 1
 
-    def _rendered(self, rgb: np.ndarray) -> np.ndarray:
-        """Stack linéaire → stack accentué (ondelettes) pour l'aperçu/PNG."""
-        return apply_wavelets(rgb, self.wavelets, self.wavelet_denoise)
+    def _display_u8(self, rgb: np.ndarray) -> np.ndarray:
+        """Stack linéaire → accentué (ondelettes) puis étiré, pour l'aperçu/PNG."""
+        return stretch_u8(apply_wavelets(rgb, self.wavelets, self.wavelet_denoise), self.stretch)
+
+    def _redisplay(self) -> None:
+        """Ré-affiche le dernier stack avec les réglages courants (sans le refaire)."""
+        with self._lock:
+            result = self.last_result
+        if result is not None:
+            jpeg = jpeg_of(self._display_u8(result.rgb))
+            with self._lock:
+                self.last_jpeg = jpeg
 
     def set_wavelets(self, amounts=None, denoise=None) -> dict:
         """Change l'accentuation et ré-affiche tout de suite le dernier stack
@@ -182,13 +184,14 @@ class LuckyStackController:
             self.wavelets = [float(a) for a in amounts][:4] + [0.0] * (4 - len(amounts[:4]))
         if denoise is not None:
             self.wavelet_denoise = float(denoise)
-        with self._lock:
-            result = self.last_result
-        if result is not None:
-            jpeg = stretch_for_display(self._rendered(result.rgb))
-            with self._lock:
-                self.last_jpeg = jpeg
+        self._redisplay()
         return {"wavelets": self.wavelets, "denoise": self.wavelet_denoise}
+
+    def set_stretch(self, **kwargs) -> dict:
+        """Change l'étirement et ré-affiche tout de suite le dernier stack."""
+        self.stretch.update(**kwargs)
+        self._redisplay()
+        return self.stretch.as_dict()
 
     def save(self, formats=("png", "fits")) -> dict:
         """Sauve le dernier stack : PNG (aperçu étiré + ondelettes) et/ou
@@ -202,7 +205,7 @@ class LuckyStackController:
         base = self.storage.stack_path("lucky", "png")
         out = {}
         if "png" in formats:
-            cv2.imwrite(str(base), cv2.cvtColor(stretch_to_u8(self._rendered(result.rgb)), cv2.COLOR_RGB2BGR))
+            cv2.imwrite(str(base), cv2.cvtColor(self._display_u8(result.rgb), cv2.COLOR_RGB2BGR))
             out["png"] = str(base.relative_to(self.storage.base))
         if "fits" in formats:
             fits_path = base.with_suffix(".fits")
@@ -224,6 +227,7 @@ class LuckyStackController:
                 "mean_quality": round(r.mean_quality, 3), "elapsed_ms": round(r.elapsed_ms),
             },
             "wavelets": self.wavelets, "wavelet_denoise": self.wavelet_denoise,
+            "stretch": self.stretch.as_dict(),
         }
 
     def release(self) -> None:

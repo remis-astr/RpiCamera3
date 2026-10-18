@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from backend.api.routes_files import resolve_ref
 from backend.api.modes_memory import release_others
+from backend.api.routes_live import StretchBody
 from backend.api.routes_preview import pause_preview, resume_preview
 from backend.modes.lucky_stack.controller import LuckyStackController
 
@@ -48,6 +49,12 @@ async def wavelets(body: WaveletsBody, request: Request) -> JSONResponse:
     if body.amounts and any(not 0.0 <= a <= 10.0 for a in body.amounts):
         return JSONResponse({"error": "gains d'ondelettes entre 0 et 10"}, status_code=422)
     return JSONResponse(_controller(request).set_wavelets(body.amounts, body.denoise))
+
+
+@router.post("/stretch")
+async def stretch(body: StretchBody, request: Request) -> JSONResponse:
+    """Étirement d'affichage du stack (aperçu + PNG) — ré-affiche aussitôt."""
+    return JSONResponse({"stretch": _controller(request).set_stretch(**body.model_dump())})
 
 
 @router.post("/live")
