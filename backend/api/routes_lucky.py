@@ -1,10 +1,13 @@
 """Routes du mode Lucky Stack — pilotage live/rejeu + affichage du stack."""
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from backend.api.routes_files import resolve_ref
 from backend.api.modes_memory import release_others
 from backend.api.routes_preview import pause_preview, resume_preview
 from backend.modes.lucky_stack.controller import LuckyStackController
@@ -67,7 +70,7 @@ async def start_replay(body: ReplayBody, request: Request) -> JSONResponse:
     if ctrl.mode:
         return JSONResponse({"error": "déjà actif"}, status_code=409)
     release_others(request.app, "lucky")
-    path = request.app.state.storage.resolve(body.rel)
+    path = resolve_ref(request.app, body.rel)
     if path is None or path.suffix.lower() != ".ser":
         return JSONResponse({"error": "fichier SER introuvable"}, status_code=404)
     ctrl._engine_kwargs.update(buffer_size=body.buffer_size, search_radius=body.search_radius)
@@ -85,11 +88,15 @@ async def stop(request: Request) -> JSONResponse:
     return JSONResponse({"stopped": True})
 
 
+class SaveBody(BaseModel):
+    formats: list[Literal["png", "fits"]] = Field(default_factory=lambda: ["png", "fits"], min_length=1)
+
+
 @router.post("/save")
-async def save(request: Request) -> JSONResponse:
+async def save(request: Request, body: SaveBody | None = None) -> JSONResponse:
     ctrl = _controller(request)
     try:
-        return JSONResponse({"saved": ctrl.save()})
+        return JSONResponse({"saved": ctrl.save(tuple((body or SaveBody()).formats))})
     except RuntimeError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 

@@ -1,15 +1,18 @@
 """Routes du mode Galaxy — filtre de structure sur le stack Live ou un fichier."""
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from backend.api.routes_files import resolve_ref
 from backend.modes.galaxy.controller import GalaxyController
 
 router = APIRouter(prefix="/api/galaxy")
 
-_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".fits"}
+_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".fits", ".fit"}
 
 
 def _controller(request: Request) -> GalaxyController:
@@ -63,7 +66,7 @@ async def source_live(request: Request) -> JSONResponse:
 
 @router.post("/source/file")
 async def source_file(body: FileBody, request: Request) -> JSONResponse:
-    path = request.app.state.storage.resolve(body.rel)
+    path = resolve_ref(request.app, body.rel)
     if path is None or path.suffix.lower() not in _IMAGE_EXTS:
         return JSONResponse({"error": "image introuvable"}, status_code=404)
     try:
@@ -79,10 +82,14 @@ async def stop(request: Request) -> JSONResponse:
     return JSONResponse({"stopped": True})
 
 
+class SaveBody(BaseModel):
+    formats: list[Literal["png", "fits"]] = Field(default_factory=lambda: ["png"], min_length=1)
+
+
 @router.post("/save")
-async def save(request: Request) -> JSONResponse:
+async def save(request: Request, body: SaveBody | None = None) -> JSONResponse:
     try:
-        return JSONResponse({"saved": _controller(request).save()})
+        return JSONResponse({"saved": _controller(request).save(tuple((body or SaveBody()).formats))})
     except RuntimeError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 

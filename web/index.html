@@ -69,6 +69,7 @@
         <option value="lucky">Stacks Lucky</option>
         <option value="live">Stacks Live</option>
         <option value="galaxy">Galaxy</option>
+        <option value="jsk">JSK</option>
       </select>
       <span id="disk-usage"></span>
     </div>
@@ -113,12 +114,12 @@
         <button class="btn" id="lk-live">▶ Live</button>
         <label style="font-size:.78rem"><input type="checkbox" id="lk-recser"> + SER</label>
         <button class="btn stop" id="lk-stop">■ Stop</button>
-        <button class="btn" id="lk-save">💾 Sauver</button>
+        <button class="btn" id="lk-save-png">💾 PNG</button>
+        <button class="btn" id="lk-save-fits">💾 FITS</button>
       </div>
       <fieldset class="rec">
         <legend>Rejeu fichier SER</legend>
-        <select id="lk-serfile"><option value="">— choisir un SER —</option></select>
-        <label style="font-size:.78rem"><input type="checkbox" id="lk-ser-ext" checked> SER externe (8-bit non décalé)</label>
+        <div class="pick"><button class="btn" id="lk-browse">📂 Parcourir…</button><span class="pick-name" id="lk-picked">aucun fichier choisi</span></div>
         <button class="btn" id="lk-replay">▶ Rejouer</button>
       </fieldset>
       <p id="lk-status"></p>
@@ -193,11 +194,12 @@
       <div class="actions">
         <button class="btn" id="ls-live">▶ Live</button>
         <button class="btn stop" id="ls-stop">■ Stop</button>
-        <button class="btn" id="ls-save">💾 Sauver</button>
+        <button class="btn" id="ls-save-png">💾 PNG</button>
+        <button class="btn" id="ls-save-fits">💾 FITS</button>
       </div>
       <fieldset class="rec">
-        <legend>Rejeu (SER couleur ou dossier FITS)</legend>
-        <select id="ls-serfile"><option value="">— choisir —</option></select>
+        <legend>Rejeu : vidéo SER ou dossier de poses FITS/DNG</legend>
+        <div class="pick"><button class="btn" id="ls-browse">📂 Parcourir…</button><span class="pick-name" id="ls-picked">aucun fichier choisi</span></div>
         <button class="btn" id="ls-replay">▶ Rejouer</button>
       </fieldset>
       <p id="ls-status"></p>
@@ -234,12 +236,15 @@
         <input type="range" id="jsk-ds" min="1" max="10" step="1" value="5">
       </div>
       <div class="actions">
-        <button class="btn" id="jsk-live">⏺ Enregistrer live</button>
+        <button class="btn" id="jsk-preview" title="Traitement en direct sans enregistrer : pour régler">▶ Aperçu</button>
+        <button class="btn" id="jsk-live" title="Enregistre le flux traité en MP4 (démarre le live si besoin)">⏺ Enregistrer</button>
         <button class="btn stop" id="jsk-stop">■ Stop</button>
+        <button class="btn" id="jsk-save-png" title="Image traitée affichée">💾 PNG</button>
+        <button class="btn" id="jsk-save-fits" title="Image RAW empilée, linéaire (retraitement)">💾 FITS</button>
       </div>
       <fieldset class="rec">
         <legend>Rendu d'un SER → MP4 traité</legend>
-        <select id="jsk-serfile"><option value="">— choisir un SER —</option></select>
+        <div class="pick"><button class="btn" id="jsk-browse">📂 Parcourir…</button><span class="pick-name" id="jsk-picked">aucun fichier choisi</span></div>
         <button class="btn" id="jsk-replay">⏺ Rendre</button>
       </fieldset>
       <p id="jsk-status"></p>
@@ -258,7 +263,7 @@
           <button class="btn" id="gx-live">▶ Stack Live en cours</button>
           <button class="btn stop" id="gx-stop">■ Stop</button>
         </div>
-        <select id="gx-file"><option value="">— image de la galerie —</option></select>
+        <div class="pick"><button class="btn" id="gx-browse">📂 Parcourir…</button><span class="pick-name" id="gx-picked">aucune image choisie</span></div>
         <button class="btn" id="gx-load">Charger</button>
       </fieldset>
       <div class="ctrl">
@@ -291,7 +296,8 @@
       </div>
       <div class="actions">
         <button class="btn" id="gx-before">◐ Avant (maintenir)</button>
-        <button class="btn" id="gx-save">💾 Sauver</button>
+        <button class="btn" id="gx-save-png">💾 PNG</button>
+        <button class="btn" id="gx-save-fits">💾 FITS</button>
       </div>
       <p id="gx-status"></p>
     </aside>
@@ -315,7 +321,7 @@
           <button class="btn" id="cl-live">▶ Preview caméra</button>
           <button class="btn stop" id="cl-stop">■ Stop</button>
         </div>
-        <select id="cl-file"><option value="">— photo de la galerie —</option></select>
+        <div class="pick"><button class="btn" id="cl-browse">📂 Parcourir…</button><span class="pick-name" id="cl-picked">aucune photo choisie</span></div>
         <button class="btn" id="cl-load">Analyser</button>
       </fieldset>
       <div class="ctrl" id="cl-circles"></div>
@@ -470,6 +476,26 @@
     </div>
   </section>
 </main>
+
+<!-- Explorateur de fichiers (commun aux modes) -->
+<div id="picker" class="picker" hidden>
+  <div class="picker-box">
+    <div class="picker-head">
+      <strong id="picker-title">Choisir un fichier</strong>
+      <button class="btn" id="picker-close" aria-label="Fermer">✕</button>
+    </div>
+    <div class="picker-nav">
+      <select id="picker-root"></select>
+      <button class="btn" id="picker-up" title="Dossier parent">⬆</button>
+      <span id="picker-path"></span>
+    </div>
+    <div id="picker-list"></div>
+    <div class="picker-foot">
+      <span id="picker-info"></span>
+      <button class="btn" id="picker-dir" hidden>Choisir ce dossier</button>
+    </div>
+  </div>
+</div>
 
 <p id="status"></p>
 <script src="/static/app.js"></script>

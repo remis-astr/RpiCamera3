@@ -7,6 +7,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from backend.api.routes_files import resolve_ref
 from backend.api.modes_memory import release_others
 from backend.api.routes_preview import pause_preview, resume_preview
 from backend.modes.live_stack.config import AlignmentMode, LiveStackConfig
@@ -60,7 +61,7 @@ async def start_replay(body: ReplayBody, request: Request) -> JSONResponse:
     if ctrl.mode:
         return JSONResponse({"error": "déjà actif"}, status_code=409)
     release_others(request.app, "live")
-    path = request.app.state.storage.resolve(body.rel)
+    path = resolve_ref(request.app, body.rel)
     if path is None:
         return JSONResponse({"error": "fichier/dossier introuvable"}, status_code=404)
     _apply(ctrl, body)
@@ -97,10 +98,14 @@ async def stop(request: Request) -> JSONResponse:
     return JSONResponse({"stopped": True})
 
 
+class SaveBody(BaseModel):
+    formats: list[Literal["png", "fits"]] = Field(default_factory=lambda: ["png", "fits"], min_length=1)
+
+
 @router.post("/save")
-async def save(request: Request) -> JSONResponse:
+async def save(request: Request, body: SaveBody | None = None) -> JSONResponse:
     try:
-        return JSONResponse({"saved": _controller(request).save()})
+        return JSONResponse({"saved": _controller(request).save(tuple((body or SaveBody()).formats))})
     except RuntimeError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 

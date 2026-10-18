@@ -4,9 +4,10 @@ from __future__ import annotations
 from typing import Literal
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from backend.api.routes_files import resolve_ref
 from backend.modes.collimation.controller import CollimationController
 
 router = APIRouter(prefix="/api/collim")
@@ -61,7 +62,7 @@ async def start_live(request: Request) -> JSONResponse:
 
 @router.post("/file")
 async def start_file(body: FileBody, request: Request) -> JSONResponse:
-    path = request.app.state.storage.resolve(body.rel)
+    path = resolve_ref(request.app, body.rel)
     if path is None or path.suffix.lower() not in _IMAGE_EXTS:
         return JSONResponse({"error": "image introuvable"}, status_code=404)
     try:
@@ -100,3 +101,15 @@ async def place(body: PlaceBody, request: Request) -> JSONResponse:
 @router.get("/status")
 async def status(request: Request) -> JSONResponse:
     return JSONResponse(_controller(request).status())
+
+
+@router.get("/source.jpg")
+async def source_jpg(request: Request) -> Response:
+    """Photo analysée (source fichier), quel que soit son dossier d'origine."""
+    import cv2
+
+    rgb = _controller(request)._file_rgb
+    if rgb is None:
+        return Response(status_code=404)
+    ok, buf = cv2.imencode(".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 90])
+    return Response(content=buf.tobytes(), media_type="image/jpeg", headers={"Cache-Control": "no-store"})

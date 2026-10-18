@@ -171,3 +171,22 @@ p.pa-note { padding-left: 0; }
 #net-status { font-size: 0.85rem; color: var(--accent); }
 #net-band { flex-direction: column; gap: 0.2rem; margin: 0.3rem 0 0.5rem; }
 .net-band { font-size: 0.9rem; color: var(--fg) !important; }
+
+/* Explorateur de fichiers */
+.pick { display: flex; align-items: center; gap: 0.4rem; margin-bottom: 0.4rem; min-width: 0; }
+.pick-name { font-size: 0.78rem; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.pick-name.set { color: var(--fg); }
+.picker { position: fixed; inset: 0; background: rgba(0,0,0,0.7); display: flex; align-items: center; justify-content: center; z-index: 50; }
+.picker[hidden] { display: none; }
+.picker-box { background: var(--panel); border: 1px solid #333; border-radius: 0.5rem; width: min(46rem, 96vw); height: min(34rem, 92vh); display: flex; flex-direction: column; gap: 0.4rem; padding: 0.6rem; }
+.picker-head, .picker-nav, .picker-foot { display: flex; align-items: center; gap: 0.5rem; }
+.picker-head strong { flex: 1; }
+.picker-nav select { background: #000; color: var(--fg); border: 1px solid #333; border-radius: 0.3rem; padding: 0.4rem; }
+#picker-path { font-size: 0.8rem; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#picker-list { flex: 1; overflow-y: auto; border: 1px solid #333; border-radius: 0.3rem; background: #000; }
+.pk-item { display: flex; gap: 0.6rem; align-items: center; padding: 0.55rem 0.6rem; border-bottom: 1px solid #1c1c1c; cursor: pointer; font-size: 0.88rem; }
+.pk-item:active, .pk-item:hover { background: #222; }
+.pk-item .pk-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pk-item .pk-meta { color: var(--dim); font-size: 0.75rem; white-space: nowrap; }
+.picker-foot { justify-content: space-between; }
+#picker-info { font-size: 0.8rem; color: var(--dim); }

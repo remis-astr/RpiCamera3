@@ -9,11 +9,8 @@ function showView(view) {
   document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
   $("view-" + view).classList.add("active");
   if (view === "gallery") loadGallery();
-  if (view === "lucky") loadSerFiles("lk-serfile");
-  if (view === "live") loadSerFiles("ls-serfile");
-  if (view === "jsk") loadSerFiles("jsk-serfile");
-  if (view === "galaxy") { loadGalaxyFiles(); galaxySync(); }
-  if (view === "collim") { loadCollimFiles(); collimRefresh(true); }
+  if (view === "galaxy") galaxySync();
+  if (view === "collim") collimRefresh(true);
   if (view === "polar") polarOpen();
   if (view === "network") networkRefresh(true);
 }
@@ -133,6 +130,89 @@ async function loadGallery() {
   } catch (e) { $("gallery-grid").innerHTML = "<p style='color:var(--dim)'>Galerie indisponible</p>"; }
 }
 
+// ── Explorateur de fichiers (commun aux modes) ─────────────────────────
+// pickFile({title, exts, dirs}) → Promise<{ref, name, dir, count} | null>
+// exts : extensions acceptées ; dirs : on peut aussi choisir un dossier
+// (dossier de poses FITS/DNG du Live Stack). Le dernier emplacement est
+// mémorisé par type de fichier.
+const Picker = { resolve: null, opts: null, root: "storage", path: "" };
+function pickFile(opts) {
+  Picker.opts = opts;
+  const key = "picker:" + opts.exts.join(",");
+  let last = null;
+  try { last = JSON.parse(localStorage.getItem(key) || "null"); } catch (e) {}
+  Picker.root = (last && last.root) || "storage";
+  Picker.path = (last && last.path) || "";
+  $("picker-title").textContent = opts.title;
+  $("picker-dir").hidden = !opts.dirs;
+  $("picker").hidden = false;
+  pickerRoots().then(() => pickerLoad(Picker.root, Picker.path));
+  return new Promise((res) => { Picker.resolve = res; });
+}
+function pickerDone(value) {
+  $("picker").hidden = true;
+  if (value) {
+    try { localStorage.setItem("picker:" + Picker.opts.exts.join(","),
+      JSON.stringify({ root: Picker.root, path: Picker.path })); } catch (e) {}
+  }
+  const r = Picker.resolve; Picker.resolve = null;
+  if (r) r(value);
+}
+async function pickerRoots() {
+  const d = await api("/api/files/roots");
+  $("picker-root").innerHTML = d.roots.map((r) => `<option value="${r.id}">${r.label}</option>`).join("");
+  if (!d.roots.some((r) => r.id === Picker.root)) Picker.root = "storage";
+  $("picker-root").value = Picker.root;
+}
+async function pickerLoad(root, path) {
+  const exts = Picker.opts.exts.join(",");
+  let d = await api(`/api/files/list?root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}&exts=${encodeURIComponent(exts)}`);
+  if (d.error && path) {   // dossier mémorisé disparu : retour à la racine
+    path = "";
+    d = await api(`/api/files/list?root=${encodeURIComponent(root)}&path=&exts=${encodeURIComponent(exts)}`);
+  }
+  if (d.error) { $("picker-list").innerHTML = `<p class="pa-note">⚠ ${d.error}</p>`; return; }
+  Picker.root = root; Picker.path = d.path; Picker.here = d;
+  $("picker-root").value = root;
+  $("picker-path").textContent = "/" + d.path;
+  $("picker-up").disabled = d.parent === null;
+  const fmt = (t) => new Date(t * 1000).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" });
+  const rows = d.dirs.map((x) => `<div class="pk-item" data-dir="${encodeURIComponent(x.path)}">📁 <span class="pk-name">${x.name}</span>` +
+      (x.count ? `<span class="pk-meta">${x.count} fichier(s)</span>` : "") + `</div>`)
+    .concat(d.files.map((f) => `<div class="pk-item" data-ref="${encodeURIComponent(f.ref)}" data-name="${encodeURIComponent(f.name)}">📄 <span class="pk-name">${f.name}</span><span class="pk-meta">${f.size_mb} Mo · ${fmt(f.mtime)}</span></div>`));
+  $("picker-list").innerHTML = rows.join("") || `<p class="pa-note">Aucun fichier ${Picker.opts.exts.join(" / ")} ici</p>`;
+  $("picker-info").textContent = d.count ? `${d.count} fichier(s) ${Picker.opts.exts.join(" / ")}` : "";
+  $("picker-dir").disabled = !d.count;
+  $("picker-dir").textContent = d.count ? `Choisir ce dossier (${d.count} poses)` : "Choisir ce dossier";
+}
+$("picker-list").addEventListener("click", (e) => {
+  const it = e.target.closest(".pk-item");
+  if (!it) return;
+  if (it.dataset.dir !== undefined) pickerLoad(Picker.root, decodeURIComponent(it.dataset.dir));
+  else pickerDone({ ref: decodeURIComponent(it.dataset.ref), name: decodeURIComponent(it.dataset.name), dir: false });
+});
+$("picker-root").addEventListener("change", () => pickerLoad($("picker-root").value, ""));
+$("picker-up").addEventListener("click", () => { if (Picker.here && Picker.here.parent !== null) pickerLoad(Picker.root, Picker.here.parent); });
+$("picker-close").addEventListener("click", () => pickerDone(null));
+$("picker").addEventListener("click", (e) => { if (e.target.id === "picker") pickerDone(null); });
+$("picker-dir").addEventListener("click", () => {
+  const d = Picker.here;
+  pickerDone({ ref: d.ref, name: (d.path.split("/").pop() || d.label) + "/", dir: true, count: d.count });
+});
+// Bouton « Parcourir » d'un mode : mémorise le choix dans `state.ref`
+function wireBrowse(prefix, opts) {
+  const state = { ref: null, name: null };
+  $(prefix + "-browse").addEventListener("click", async () => {
+    const r = await pickFile(opts);
+    if (!r) return;
+    state.ref = r.ref; state.name = r.name;
+    const el = $(prefix + "-picked");
+    el.textContent = r.dir ? `${r.name} (${r.count} poses)` : r.name;
+    el.classList.add("set"); el.title = r.ref;
+  });
+  return state;
+}
+
 // ── Lucky Stack (mode de traitement, fonctionnel) ───────────────────────
 $("lk-buffer").addEventListener("input", (e) => $("lk-buf-v").textContent = e.target.value);
 $("lk-sr").addEventListener("input", (e) => $("lk-sr-v").textContent = e.target.value);
@@ -150,11 +230,14 @@ async function luckyPost(path, body) {
 $("lk-live").addEventListener("click", () =>
   luckyPost("live", { ...luckyParams(), restack_interval_s: 5, record_ser: $("lk-recser").checked }));
 $("lk-stop").addEventListener("click", () => luckyPost("stop"));
-$("lk-save").addEventListener("click", () => luckyPost("save"));
+$("lk-save-png").addEventListener("click", () => luckyPost("save", { formats: ["png"] }));
+$("lk-save-fits").addEventListener("click", () => luckyPost("save", { formats: ["fits"] }));
+// Un SER contient toujours les vraies valeurs à la profondeur de son
+// en-tête (ceux de Rpicamera3 compris) : bl_scale = 1.
+const lkPick = wireBrowse("lk", { title: "Vidéo SER à rejouer (Lucky Stack)", exts: [".ser"] });
 $("lk-replay").addEventListener("click", () => {
-  const rel = $("lk-serfile").value;
-  if (!rel) { $("lk-status").textContent = "Choisir un fichier SER"; return; }
-  luckyPost("replay", { rel, bl_scale: $("lk-ser-ext").checked ? 1.0 : 16.0, ...luckyParams() });
+  if (!lkPick.ref) { $("lk-status").textContent = "Choisir un fichier SER (Parcourir…)"; return; }
+  luckyPost("replay", { rel: lkPick.ref, bl_scale: 1.0, ...luckyParams() });
 });
 
 // Ondelettes : envoi au relâchement, ré-affichage immédiat côté serveur
@@ -185,22 +268,6 @@ async function luckyRefresh() {
 }
 setInterval(luckyRefresh, 2000);
 
-// Peupler la liste des SER quand on ouvre l'onglet Lucky
-async function loadSerFiles(selId) {
-  try {
-    const d = await api("/api/gallery/list/videos");
-    const sel = $(selId);
-    const cur = sel.value;
-    sel.innerHTML = '<option value="">— choisir —</option>';
-    for (const it of d.items.filter((i) => i.type === "ser")) {
-      const o = document.createElement("option");
-      o.value = it.rel; o.textContent = `${it.name} (${it.size_mb} Mo)`;
-      sel.appendChild(o);
-    }
-    sel.value = cur;
-  } catch (e) {}
-}
-
 // ── Live Stack (mode de traitement, fonctionnel) ────────────────────────
 $("ls-stars").addEventListener("input", (e) => $("ls-stars-v").textContent = e.target.value);
 function liveParams() {
@@ -220,11 +287,13 @@ async function livePost(path, body) {
 }
 $("ls-live").addEventListener("click", () => livePost("live", liveParams()));
 $("ls-stop").addEventListener("click", () => livePost("stop"));
-$("ls-save").addEventListener("click", () => livePost("save"));
+$("ls-save-png").addEventListener("click", () => livePost("save", { formats: ["png"] }));
+$("ls-save-fits").addEventListener("click", () => livePost("save", { formats: ["fits"] }));
+const lsPick = wireBrowse("ls", { title: "Vidéo SER ou dossier de poses FITS/DNG (Live Stack)",
+                                  exts: [".ser", ".fits", ".fit", ".dng"], dirs: true });
 $("ls-replay").addEventListener("click", () => {
-  const rel = $("ls-serfile").value;
-  if (!rel) { $("ls-status").textContent = "Choisir une source"; return; }
-  livePost("replay", { rel, bl_scale: 1.0, ...liveParams() });
+  if (!lsPick.ref) { $("ls-status").textContent = "Choisir une vidéo SER ou un dossier de poses (Parcourir…)"; return; }
+  livePost("replay", { rel: lsPick.ref, bl_scale: 1.0, ...liveParams() });
 });
 // Étirement : libellés en direct, envoi au relâchement, ré-affichage immédiat
 // côté serveur (même après l'arrêt de l'empilement).
@@ -304,24 +373,36 @@ async function jskPost(path, body) {
   $("jsk-status").textContent = r.error ? "⚠ " + r.error : JSON.stringify(r);
   return r;
 }
-$("jsk-live").addEventListener("click", () => jskPost("live", jskParams()));
+// Aperçu = traitement en direct sans MP4 ; « Enregistrer » démarre le live
+// en enregistrant, ou, si l'aperçu tourne déjà, bascule l'enregistrement
+// sans l'interrompre.
+let jskState = null;
+$("jsk-preview").addEventListener("click", () => jskPost("live", { ...jskParams(), record: false }));
+$("jsk-live").addEventListener("click", () => {
+  if (jskState && jskState.mode === "live") jskPost("record", { on: !jskState.recording });
+  else jskPost("live", { ...jskParams(), record: true });
+});
+$("jsk-save-png").addEventListener("click", () => jskPost("save", { formats: ["png"] }));
+$("jsk-save-fits").addEventListener("click", () => jskPost("save", { formats: ["fits"] }));
 $("jsk-stop").addEventListener("click", () => jskPost("stop"));
 // Réglages à chaud pendant le live (sans redémarrer)
 ["jsk-hdr","jsk-dn","jsk-sc","jsk-bc","jsk-ds"].forEach((id) =>
   $(id).addEventListener("change", () => jskPost("config", jskParams())));
+const jskPick = wireBrowse("jsk", { title: "Vidéo SER à rendre (JSK)", exts: [".ser"] });
 $("jsk-replay").addEventListener("click", () => {
-  const rel = $("jsk-serfile").value;
-  if (!rel) { $("jsk-status").textContent = "Choisir un SER"; return; }
-  jskPost("replay", { rel, ...jskParams() });
+  if (!jskPick.ref) { $("jsk-status").textContent = "Choisir un SER (Parcourir…)"; return; }
+  jskPost("replay", { rel: jskPick.ref, ...jskParams() });
 });
 async function jskRefresh() {
   if (!$("view-jsk").classList.contains("active")) return;
   try {
     const s = await api("/api/jsk/status");
+    jskState = s;
     const p = s.progress || {};
-    const rec = s.active ? "⏺ " : "";
-    $("jsk-status").textContent = `${rec}${s.mode || "arrêté"} — ${p.frames || 0}` +
-      (p.total ? "/" + p.total : "") + ` frames, ${p.written || 0} écrites` + (s.out ? ` → ${s.out}` : "");
+    const what = !s.mode ? "arrêté" : s.mode === "replay" ? "⏺ rendu SER" : s.recording ? "⏺ live, enregistrement" : "▶ aperçu (sans enregistrement)";
+    $("jsk-status").textContent = `${what} — ${p.frames || 0}` +
+      (p.total ? "/" + p.total : "") + ` frames` + (p.written ? `, ${p.written} écrites` : "") + (s.out ? ` → ${s.out}` : "");
+    $("jsk-live").textContent = s.mode === "live" && s.recording ? "⏸ Arrêter l'enregistrement" : "⏺ Enregistrer";
     if (p.frames > 0) $("jsk-image").src = "/api/jsk/image.jpg?t=" + Date.now();
   } catch (e) {}
 }
@@ -358,15 +439,15 @@ $("gx-preset").addEventListener("change", async () => {
 });
 $("gx-live").addEventListener("click", () => galaxyPost("source/live"));
 $("gx-stop").addEventListener("click", () => galaxyPost("stop"));
+const gxPick = wireBrowse("gx", { title: "Image à filtrer (Galaxy)", exts: [".png", ".jpg", ".jpeg", ".tif", ".tiff", ".fits", ".fit"] });
 $("gx-load").addEventListener("click", () => {
-  const rel = $("gx-file").value;
-  if (!rel) { $("gx-status").textContent = "Choisir une image"; return; }
-  galaxyPost("source/file", { rel });
+  if (!gxPick.ref) { $("gx-status").textContent = "Choisir une image (Parcourir…)"; return; }
+  galaxyPost("source/file", { rel: gxPick.ref });
 });
-$("gx-save").addEventListener("click", async () => {
-  const r = await galaxyPost("save");
-  if (r.saved) $("gx-status").textContent = "Sauvé : " + r.saved.png;
-});
+["png", "fits"].forEach((fmt) => $("gx-save-" + fmt).addEventListener("click", async () => {
+  const r = await galaxyPost("save", { formats: [fmt] });
+  if (r.saved) $("gx-status").textContent = "Sauvé : " + r.saved[fmt];
+}));
 // Comparaison avant/après : maintenir le bouton affiche l'image non filtrée
 let gxBefore = false;
 const gxShow = () => { $("gx-image").src = `/api/galaxy/image.jpg?before=${gxBefore ? 1 : 0}&t=${Date.now()}`; };
@@ -374,27 +455,6 @@ const gxShow = () => { $("gx-image").src = `/api/galaxy/image.jpg?before=${gxBef
 ["pointerup", "pointerleave", "pointercancel"].forEach((ev) =>
   $("gx-before").addEventListener(ev, () => { if (gxBefore) { gxBefore = false; gxShow(); } }));
 
-async function loadGalaxyFiles() {
-  const sel = $("gx-file");
-  const cur = sel.value;
-  sel.innerHTML = '<option value="">— image de la galerie —</option>';
-  const groups = [["live", "Stacks Live"], ["lucky", "Stacks Lucky"], ["photos", "Photos"], ["galaxy", "Galaxy"]];
-  for (const [cat, label] of groups) {
-    try {
-      const d = await api("/api/gallery/list/" + cat);
-      if (!d.items || !d.items.length) continue;
-      const og = document.createElement("optgroup");
-      og.label = label;
-      for (const it of d.items) {
-        const o = document.createElement("option");
-        o.value = it.rel; o.textContent = `${it.name} (${it.size_mb} Mo)`;
-        og.appendChild(o);
-      }
-      sel.appendChild(og);
-    } catch (e) {}
-  }
-  sel.value = cur;
-}
 // Aligne les curseurs sur l'état serveur (preset/params) à l'ouverture
 async function galaxySync() {
   try {
@@ -549,11 +609,11 @@ $("cl-live").addEventListener("click", async () => {
   collimRefresh();
 });
 $("cl-stop").addEventListener("click", () => collimPost("stop"));
+const clPick = wireBrowse("cl", { title: "Photo à analyser (Collimation)", exts: [".png", ".jpg", ".jpeg"] });
 $("cl-load").addEventListener("click", async () => {
-  const rel = $("cl-file").value;
-  if (!rel) { $("cl-status").textContent = "Choisir une photo"; return; }
-  const r = await collimPost("file", { rel });
-  if (!r.error) $("cl-image").src = "/api/gallery/file?rel=" + encodeURIComponent(rel);
+  if (!clPick.ref) { $("cl-status").textContent = "Choisir une photo (Parcourir…)"; return; }
+  const r = await collimPost("file", { rel: clPick.ref });
+  if (!r.error) $("cl-image").src = "/api/collim/source.jpg?t=" + Date.now();
 });
 [["cl-sens", "sensitivity"], ["cl-int", "detect_interval"]].forEach(([id, key]) => {
   $(id).addEventListener("input", () => $(id + "-v").textContent = $(id).value);
@@ -595,21 +655,6 @@ $("cl-gain").addEventListener("input", (e) => {
 $("cl-exp").addEventListener("input", (e) => {
   const v = parseFloat(e.target.value); $("cl-exp-v").textContent = v; sendExp(v);
 });
-
-async function loadCollimFiles() {
-  const sel = $("cl-file");
-  const cur = sel.value;
-  sel.innerHTML = '<option value="">— photo de la galerie —</option>';
-  try {
-    const d = await api("/api/gallery/list/photos");
-    for (const it of d.items.filter((i) => ["png", "jpg", "jpeg"].includes(i.type))) {
-      const o = document.createElement("option");
-      o.value = it.rel; o.textContent = `${it.name} (${it.size_mb} Mo)`;
-      sel.appendChild(o);
-    }
-  } catch (e) {}
-  sel.value = cur;
-}
 
 // ── Mise en station (table équatoriale) ────────────────────────────────
 let paState = null;

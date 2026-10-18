@@ -27,6 +27,49 @@ from backend.processing.stretch import StretchParams, histogram, stretch_u8
 log = logging.getLogger(__name__)
 
 
+POSE_EXTS = {".fits", ".fit", ".dng"}
+
+
+def _natural_key(p: Path):
+    """Tri « naturel » : img_2 avant img_10 (une séquence numérotée sans
+    zéros en tête sortait sinon dans le désordre)."""
+    import re
+    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", p.name)]
+
+
+def pose_files(folder: Path) -> list[Path]:
+    """Poses d'un dossier : FITS ou DNG, triées dans l'ordre naturel. Si le
+    dossier mélange les deux, le format majoritaire l'emporte."""
+    files = [f for f in folder.iterdir() if f.suffix.lower() in POSE_EXTS]
+    dng = [f for f in files if f.suffix.lower() == ".dng"]
+    fits_ = [f for f in files if f.suffix.lower() != ".dng"]
+    return sorted(dng if len(dng) > len(fits_) else fits_, key=_natural_key)
+
+
+def dng_info(f: Path) -> tuple[str, int, float]:
+    """(motif Bayer, décalage vers 16 bits, niveau de noir natif) d'un DNG."""
+    import rawpy
+    with rawpy.imread(str(f)) as r:
+        desc = r.color_desc.decode()
+        pattern = "".join(desc[i] for i in r.raw_pattern.flatten())
+        bits = max(8, int(r.white_level).bit_length())
+        return pattern, max(0, 16 - bits), float(np.mean(r.black_level_per_channel))
+
+
+def read_pose(f: Path) -> np.ndarray:
+    """Une pose : FITS tel quel ; DNG ramené en uint16 justifié MSB (format
+    du capteur en direct), quelle que soit sa profondeur d'origine."""
+    if f.suffix.lower() == ".dng":
+        import rawpy
+        _, shift, _ = dng_info(f)
+        with rawpy.imread(str(f)) as r:
+            raw = r.raw_image_visible.astype(np.uint16)
+        return (raw << shift) if shift else raw
+    from astropy.io import fits as _fits
+    with _fits.open(f) as hdul:
+        return np.asarray(hdul[0].data)
+
+
 def _replay_bayer_info(path: Path) -> tuple[str, float, int]:
     """(motif Bayer, niveau de noir 16 bits, décalage vers 16 bits) d'une
     source de rejeu pour le moteur Multicam, qui attend du RAW justifié MSB.
@@ -38,10 +81,15 @@ def _replay_bayer_info(path: Path) -> tuple[str, float, int]:
         with SerReader(path) as r:
             h = r.header
             return color_to_bayer.get(h.color_id, "RGGB"), 0.0, max(0, 16 - h.bit_depth)
-    from astropy.io import fits as _fits
-    first = next(iter(sorted(path.glob("*.fits"))), None)
-    if first is None:
+    files = pose_files(path)
+    if not files:
         return "RGGB", 0.0, 0
+    first = files[0]
+    if first.suffix.lower() == ".dng":
+        # read_pose() livre déjà du 16 bits justifié MSB : pas de décalage
+        pattern, shift, black = dng_info(first)
+        return pattern, black * (1 << shift), 0
+    from astropy.io import fits as _fits
     hdr = _fits.getheader(first)
     shift = max(0, 16 - int(hdr.get("BITDEPTH", 16)))
     return (str(hdr.get("BAYERPAT", "RGGB")).strip() or "RGGB",
@@ -117,6 +165,10 @@ class LiveStackController:
             raise RuntimeError("Live Stack déjà actif")
         if bl_scale is not None:
             self.bl_scale = bl_scale
+        src = Path(path)
+        if src.is_dir() and any(f.suffix.lower() == ".dng" for f in pose_files(src)):
+            self.bl_scale = 16.0   # DNG ramené en 16 bits justifié MSB (read_pose)
+            bl_scale = 16.0
         if self.engine_name == "multicam":
             bayer, black16, shift = _replay_bayer_info(Path(path))
             self.use_engine("multicam", bayer=bayer, black16=black16, input_shift=shift)
@@ -140,15 +192,13 @@ class LiveStackController:
                         state = (self.engine.add_rgb(frame.astype(np.float32)) if frame.ndim == 3
                                  else self.engine.add_frame(frame.astype(np.uint16)))
                         self._update(state)
-            elif path.is_dir():   # dossier de FITS (poses longues ciel profond)
-                from astropy.io import fits as _fits
-                files = sorted(path.glob("*.fits"))
+            elif path.is_dir():   # dossier de poses FITS/DNG (ciel profond)
+                files = pose_files(path)
                 self.progress["total"] = len(files)
                 for f in files:
                     if self._stop.is_set():
                         break
-                    with _fits.open(f) as hdul:
-                        data = np.asarray(hdul[0].data)
+                    data = read_pose(f)
                     if data.ndim == 2:   # mono/Bayer → traité comme RAW
                         state = self.engine.add_frame(data.astype(np.uint16))
                     else:
@@ -190,22 +240,26 @@ class LiveStackController:
             self._render(rgb)
         return self.stretch.as_dict()
 
-    def save(self) -> dict:
-        """PNG étiré (réglages courants) + FITS RGB float32 linéaire."""
+    def save(self, formats=("png", "fits")) -> dict:
+        """PNG étiré (réglages courants) et/ou FITS RGB float32 linéaire."""
         rgb = self.last_rgb
         if rgb is None:
             raise RuntimeError("aucun stack à sauver")
         from backend.capture.fits_writer import write_stack_fits
 
-        png_path = self.storage.stack_path("live", "png")
-        cv2.imwrite(str(png_path), cv2.cvtColor(stretch_u8(rgb, self.stretch), cv2.COLOR_RGB2BGR))
-        fits_path = png_path.with_suffix(".fits")
-        # Échelle d'entrée : [0,65535] en live (MSB ×16), ÷16/bl_scale en rejeu
-        full = 65535.0 if self.engine_name == "multicam" else 65535.0 * self.bl_scale / 16.0
-        write_stack_fits(fits_path, rgb, full_scale=full,
-                         nstack=self.progress["stacked"], stackmod="live")
-        return {"png": str(png_path.relative_to(self.storage.base)),
-                "fits": str(fits_path.relative_to(self.storage.base))}
+        base = self.storage.stack_path("live", "png")
+        out = {}
+        if "png" in formats:
+            cv2.imwrite(str(base), cv2.cvtColor(stretch_u8(rgb, self.stretch), cv2.COLOR_RGB2BGR))
+            out["png"] = str(base.relative_to(self.storage.base))
+        if "fits" in formats:
+            fits_path = base.with_suffix(".fits")
+            # Échelle d'entrée : [0,65535] en live (MSB ×16), ÷16/bl_scale en rejeu
+            full = 65535.0 if self.engine_name == "multicam" else 65535.0 * self.bl_scale / 16.0
+            write_stack_fits(fits_path, rgb, full_scale=full,
+                             nstack=self.progress["stacked"], stackmod="live")
+            out["fits"] = str(fits_path.relative_to(self.storage.base))
+        return out
 
     def status(self) -> dict:
         return {"mode": self.mode, "active": self.mode is not None,

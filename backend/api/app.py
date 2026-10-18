@@ -17,6 +17,7 @@ from backend.api.routes_capture import router as capture_router
 from backend.api.routes_collimation import router as collimation_router
 from backend.api.routes_control import router as control_router
 from backend.api.routes_guide import router as guide_router
+from backend.api.routes_files import router as files_router
 from backend.api.routes_galaxy import router as galaxy_router
 from backend.api.routes_gallery import router as gallery_router
 from backend.api.routes_health import router as health_router
@@ -111,6 +112,7 @@ def create_app() -> FastAPI:
     app.include_router(collimation_router)
     app.include_router(polar_router)
     app.include_router(network_router)
+    app.include_router(files_router)
     # Mode distant « navigateur » : pages Multicam + leurs canaux
     app.include_router(mc_raw_router)
     app.include_router(mc_control_router)

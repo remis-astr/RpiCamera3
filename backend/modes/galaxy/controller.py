@@ -35,7 +35,7 @@ PARAM_KEYS = ("galaxy_type", "star_reduction", "star_kernel", "sigma_min",
 
 def load_image_bgr(path: Path) -> np.ndarray:
     """Charge une image de la galerie en BGR uint8 (étirée si > 8 bits)."""
-    if path.suffix.lower() == ".fits":
+    if path.suffix.lower() in (".fits", ".fit"):
         from astropy.io import fits as _fits
         with _fits.open(path) as hdul:
             data = np.asarray(hdul[0].data, dtype=np.float32)
@@ -211,14 +211,25 @@ class GalaxyController:
             self.busy = False
 
     # ── Sortie ───────────────────────────────────────────────────────────
-    def save(self) -> dict:
+    def save(self, formats=("png",)) -> dict:
+        """Image filtrée : PNG et/ou FITS (RGB float32, valeurs 0-1 de
+        l'image 8 bits filtrée — le filtre travaille après étirement)."""
         with self._lock:
-            out = self.result
-        if out is None:
+            out_img = self.result
+        if out_img is None:
             raise RuntimeError("aucune image filtrée à sauver")
-        png_path = self.storage.stack_path("galaxy", "png")
-        cv2.imwrite(str(png_path), out)
-        return {"png": str(png_path.relative_to(self.storage.base))}
+        base = self.storage.stack_path("galaxy", "png")
+        out = {}
+        if "png" in formats:
+            cv2.imwrite(str(base), out_img)
+            out["png"] = str(base.relative_to(self.storage.base))
+        if "fits" in formats:
+            from backend.capture.fits_writer import write_stack_fits
+            fits_path = base.with_suffix(".fits")
+            rgb = cv2.cvtColor(out_img, cv2.COLOR_BGR2RGB).astype(np.float32)
+            write_stack_fits(fits_path, rgb, full_scale=255.0, stackmod="galaxy")
+            out["fits"] = str(fits_path.relative_to(self.storage.base))
+        return out
 
     def status(self) -> dict:
         base = self._base

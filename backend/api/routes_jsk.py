@@ -1,10 +1,13 @@
 """Routes du mode JSK Live — HDR single-frame + débruitage."""
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from backend.api.routes_files import resolve_ref
 from backend.api.modes_memory import release_others
 from backend.api.routes_preview import pause_preview, resume_preview
 from backend.modes.jsk_live.controller import JSKController
@@ -30,6 +33,15 @@ class JSKParams(BaseModel):
 
 class LiveBody(JSKParams):
     fps: float = 25.0
+    record: bool = True        # False = aperçu seul (régler en voyant l'effet)
+
+
+class RecordBody(BaseModel):
+    on: bool
+
+
+class SaveBody(BaseModel):
+    formats: list[Literal["png", "fits"]] = Field(default_factory=lambda: ["png", "fits"], min_length=1)
 
 
 class ReplayBody(JSKParams):
@@ -49,10 +61,28 @@ async def start_live(body: LiveBody, request: Request) -> JSONResponse:
     if ctrl.mode:
         return JSONResponse({"error": "déjà actif"}, status_code=409)
     release_others(request.app, "jsk")
-    ctrl.configure(**{k: v for k, v in body.model_dump().items() if k != "fps"})
+    ctrl.configure(**{k: v for k, v in body.model_dump().items() if k not in ("fps", "record")})
     pause_preview(request.app)
-    ctrl.start_live(request.app.state.camera, fps=body.fps)
-    return JSONResponse({"started": "live", "recording": True})
+    ctrl.start_live(request.app.state.camera, fps=body.fps, record=body.record)
+    return JSONResponse({"started": "live", "recording": body.record})
+
+
+@router.post("/record")
+async def record(body: RecordBody, request: Request) -> JSONResponse:
+    """Démarre/arrête l'enregistrement MP4 pendant le live, sans l'interrompre."""
+    ctrl = _controller(request)
+    if ctrl.mode != "live":
+        return JSONResponse({"error": "pas de live en cours"}, status_code=409)
+    ctrl.set_recording(body.on)
+    return JSONResponse({"recording": body.on})
+
+
+@router.post("/save")
+async def save(body: SaveBody, request: Request) -> JSONResponse:
+    try:
+        return JSONResponse({"saved": _controller(request).save(tuple(body.formats))})
+    except RuntimeError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
 
 
 @router.post("/replay")
@@ -61,7 +91,7 @@ async def start_replay(body: ReplayBody, request: Request) -> JSONResponse:
     if ctrl.mode:
         return JSONResponse({"error": "déjà actif"}, status_code=409)
     release_others(request.app, "jsk")
-    path = request.app.state.storage.resolve(body.rel)
+    path = resolve_ref(request.app, body.rel)
     if path is None or path.suffix.lower() != ".ser":
         return JSONResponse({"error": "SER introuvable"}, status_code=404)
     ctrl.configure(**{k: v for k, v in body.model_dump().items() if k not in ("rel", "fps")})

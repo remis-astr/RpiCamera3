@@ -33,7 +33,8 @@ _CATEGORIES = {
     "videos": ("videos", {".ser", ".h264", ".mjpeg", ".mp4"}),
     "lucky": ("stacks/lucky", {".png", ".fits"}),
     "live": ("stacks/live", {".png", ".fits"}),
-    "galaxy": ("stacks/galaxy", {".png"}),
+    "galaxy": ("stacks/galaxy", {".png", ".fits"}),
+    "jsk": ("stacks/jsk", {".png", ".fits"}),
 }
 
 

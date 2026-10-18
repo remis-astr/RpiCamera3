@@ -41,6 +41,11 @@ class JSKController:
         self._shift = 4   # 16-12 ; ajusté selon la source au démarrage
         self._writer = None            # cv2.VideoWriter du MP4 de sortie
         self.out_path = None
+        # Live : aperçu seul (régler en voyant l'effet) ou aperçu + MP4 ;
+        # basculable pendant le live sans l'interrompre (set_recording).
+        self.recording = False
+        self.last_rgb: np.ndarray | None = None   # dernière image traitée (PNG)
+        self._last_meta = None                    # FrameMeta caméra (en-tête FITS)
 
     def configure(self, **kwargs) -> None:
         p = self.processor
@@ -65,10 +70,11 @@ class JSKController:
             self._writer = None
 
     # ── Live (enregistre le flux traité) ─────────────────────────────────
-    def start_live(self, camera, fps: float = 25.0) -> None:
+    def start_live(self, camera, fps: float = 25.0, record: bool = True) -> None:
         if self.mode:
             raise RuntimeError("JSK déjà actif")
         self._reset()
+        self.recording = record
         bits = 12 if "12" in camera.current_raw_mode.format else 16
         self._shift = max(0, 16 - bits)
         self.mode = "live"
@@ -80,13 +86,16 @@ class JSKController:
     def _live_loop(self, camera) -> None:
         try:
             while not self._stop.is_set():
-                arr, _meta = camera.capture_raw_array()
+                arr, meta = camera.capture_raw_array()
+                self._last_meta = meta
                 self.processor.add_raw_frame((arr >> self._shift).astype(np.uint16) if self._shift else arr)
                 self.progress["frames"] += 1
                 rgb = self.processor.process_current()
                 if rgb is not None:
-                    if self._writer is None:
+                    if self.recording and self._writer is None:
                         self._open_writer(rgb.shape[1], rgb.shape[0], self._fps)
+                    elif not self.recording and self._writer is not None:
+                        self._close_writer()   # MP4 finalisé, l'aperçu continue
                     self._emit(rgb)
         except Exception:
             log.exception("Boucle JSK interrompue")
@@ -99,6 +108,7 @@ class JSKController:
         if self.mode:
             raise RuntimeError("JSK déjà actif")
         self._reset()
+        self.recording = True
         self.mode = "replay"
         self._fps = fps
         self._thread = threading.Thread(target=self._replay_loop, args=(ser_path,),
@@ -136,8 +146,14 @@ class JSKController:
             self.mode = None
 
     # ── Écriture vidéo + aperçu ──────────────────────────────────────────
+    def set_recording(self, on: bool) -> None:
+        """Démarre/arrête l'enregistrement MP4 pendant un live (aperçu continu)."""
+        self.recording = bool(on)
+
     def _emit(self, rgb: np.ndarray) -> None:
-        """Écrit une frame traitée dans le MP4 et met à jour l'aperçu JPEG."""
+        """Écrit une frame traitée dans le MP4 (si enregistrement) et met à
+        jour l'aperçu JPEG."""
+        self.last_rgb = rgb
         bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
         if self._writer is not None:
             self._writer.write(bgr)
@@ -147,9 +163,36 @@ class JSKController:
             with self._lock:
                 self.last_jpeg = buf.tobytes()
 
+    def save(self, formats=("png", "fits")) -> dict:
+        """PNG = image traitée affichée ; FITS = image RAW empilée linéaire
+        (avant HDR/débruitage/LUT), pour retraitement."""
+        out = {}
+        if "png" in formats:
+            rgb = self.last_rgb
+            if rgb is None:
+                raise RuntimeError("aucune image à sauver")
+            path = self.storage.stack_path("jsk", "png")
+            cv2.imwrite(str(path), cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+            out["png"] = str(path.relative_to(self.storage.base))
+        if "fits" in formats:
+            from types import SimpleNamespace
+
+            from backend.capture.fits_writer import write_fits
+            raw = self.processor._current_raw_mean()
+            if raw is None:
+                raise RuntimeError("aucune image RAW à sauver")
+            m = self._last_meta
+            meta = SimpleNamespace(
+                exposure_us=getattr(m, "exposure_us", 0), gain=getattr(m, "gain", 0.0),
+                bayer=getattr(m, "bayer", "RGGB"), sensor=getattr(m, "sensor", "imx585"), bits=12)
+            path = self.storage.stack_path("jsk", "fits")
+            path.write_bytes(write_fits(raw, meta))
+            out["fits"] = str(path.relative_to(self.storage.base))
+        return out
+
     def status(self) -> dict:
         p = self.processor
-        return {"mode": self.mode, "active": self.mode is not None,
+        return {"mode": self.mode, "active": self.mode is not None, "recording": self.recording,
                 "progress": dict(self.progress),
                 "out": None if self.out_path is None else str(self.out_path.relative_to(self.storage.base)),
                 "params": {"stack_count": p.stack_count, "hdr_method": p.hdr_method,
@@ -173,5 +216,6 @@ class JSKController:
         self.processor.clear_buffer()
         self._close_writer()
         self.last_jpeg = None
+        self.last_rgb = None
         self.out_path = None
         self.progress = {"frames": 0, "written": 0, "total": 0}

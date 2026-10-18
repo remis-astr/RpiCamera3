@@ -180,22 +180,26 @@ class LuckyStackController:
                 self.last_jpeg = jpeg
         return {"wavelets": self.wavelets, "denoise": self.wavelet_denoise}
 
-    def save(self) -> dict:
-        """Sauve le dernier stack : PNG étiré (aperçu) + FITS RGB float32
-        linéaire (retraitement). Retourne les chemins relatifs."""
+    def save(self, formats=("png", "fits")) -> dict:
+        """Sauve le dernier stack : PNG (aperçu étiré + ondelettes) et/ou
+        FITS RGB float32 linéaire (retraitement). Chemins relatifs."""
         with self._lock:
             result = self.last_result
         if result is None:
             raise RuntimeError("aucun stack à sauver")
         from backend.capture.fits_writer import write_stack_fits
 
-        png_path = self.storage.stack_path("lucky", "png")
-        cv2.imwrite(str(png_path), cv2.cvtColor(stretch_to_u8(self._rendered(result.rgb)), cv2.COLOR_RGB2BGR))
-        fits_path = png_path.with_suffix(".fits")
-        write_stack_fits(fits_path, result.rgb, full_scale=65535.0, nstack=result.n_frames,
-                         stackmod="lucky")
-        return {"png": str(png_path.relative_to(self.storage.base)),
-                "fits": str(fits_path.relative_to(self.storage.base))}
+        base = self.storage.stack_path("lucky", "png")
+        out = {}
+        if "png" in formats:
+            cv2.imwrite(str(base), cv2.cvtColor(stretch_to_u8(self._rendered(result.rgb)), cv2.COLOR_RGB2BGR))
+            out["png"] = str(base.relative_to(self.storage.base))
+        if "fits" in formats:
+            fits_path = base.with_suffix(".fits")
+            write_stack_fits(fits_path, result.rgb, full_scale=65535.0, nstack=result.n_frames,
+                             stackmod="lucky")
+            out["fits"] = str(fits_path.relative_to(self.storage.base))
+        return out
 
     def status(self) -> dict:
         with self._lock:
