@@ -15,6 +15,7 @@ function showView(view) {
   if (view === "galaxy") { loadGalaxyFiles(); galaxySync(); }
   if (view === "collim") { loadCollimFiles(); collimRefresh(true); }
   if (view === "polar") polarOpen();
+  if (view === "network") networkRefresh(true);
 }
 
 document.querySelectorAll(".tab").forEach((tab) => {
@@ -763,6 +764,47 @@ async function polarRefresh() {
   try { polarRender(await api("/api/polar/status")); } catch (e) {}
 }
 setInterval(polarRefresh, 700);
+
+// ── Réseau : bascule Wi-Fi maison ↔ point d'accès terrain ──────────────
+async function networkRefresh(fill) {
+  if (!$("view-network").classList.contains("active")) return;
+  try {
+    const n = await api("/api/network");
+    const lbl = { hotspot: "Point d'accès (terrain)", client: "Wi-Fi maison", off: "Wi-Fi inactif" }[n.mode];
+    $("net-mode").textContent = lbl + (n.ssid ? ` — ${n.ssid}` : "");
+    $("net-detail").textContent = `wlan0 ${n.wlan0_ip || "sans IP"} · eth0 ${n.eth0_ip || "débranché"}` +
+      (n.mode === "hotspot" ? ` · ${n.clients.length} appareil(s) connecté(s)` + (n.forced ? " · choisi à la main" : "") : "");
+    $("net-ap").textContent = n.hotspot
+      ? `Réseau « ${n.hotspot.ssid} » (${n.hotspot.band}), adresse http://192.168.4.1:${location.port || 80}/`
+      : "Profil absent : lancer rpicamera3-net-init (voir deploy/README.md)";
+    $("net-hotspot").disabled = !n.hotspot || n.mode === "hotspot";
+    $("net-client").disabled = n.mode === "client" && !$("net-profile").value;
+    if (fill) {
+      const sel = $("net-profile"), cur = sel.value;
+      sel.innerHTML = '<option value="">Le meilleur réseau visible</option>' +
+        n.known.map((k) => `<option>${k}</option>`).join("");
+      sel.value = cur;
+    }
+    const ls = n.last_switch;
+    if (ls && ls.mode && !$("net-status").dataset.pending)
+      $("net-status").textContent = `Dernière bascule (${ls.mode}) : ${ls.ok ? "réussie" : "échec — " + ls.detail} en ${ls.seconds} s`;
+  } catch (e) { /* bascule en cours : la page peut perdre le serveur un instant */ }
+}
+async function networkSwitch(mode) {
+  const body = { mode };
+  if (mode === "client" && $("net-profile").value) body.profile = $("net-profile").value;
+  if (mode === "hotspot" && !confirm("Activer le point d'accès ? Le Wi-Fi maison du Pi sera coupé (Ethernet et écran local restent actifs).")) return;
+  const r = await api("/api/network/mode", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  $("net-status").textContent = r.error ? "⚠ " + r.error : r.hint;
+  $("net-status").dataset.pending = r.error ? "" : "1";
+  setTimeout(() => { delete $("net-status").dataset.pending; }, 15000);
+}
+$("net-hotspot").addEventListener("click", () => networkSwitch("hotspot"));
+$("net-client").addEventListener("click", () => networkSwitch("client"));
+$("net-profile").addEventListener("change", () => networkRefresh(false));
+setInterval(() => networkRefresh(false), 3000);
 
 // ── MiniCam : finder inline + lien ──────────────────────────────────────
 let minicamTimer = null;

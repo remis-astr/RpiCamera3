@@ -162,3 +162,10 @@ p.pa-note { padding-left: 0; }
 .pa-gauge i { position: absolute; left: 50%; top: 0; bottom: 0; width: 2px; background: #fff; }
 .pa-gauge b { position: absolute; top: 0.2rem; bottom: 0.2rem; width: 0.6rem; margin-left: -0.3rem; left: 50%; border-radius: 0.2rem; background: #fff; transition: left 0.3s; }
 #pa-status { font-size: 0.8rem; color: var(--accent); }
+
+/* Réseau */
+#view-network { justify-content: center; overflow-y: auto; }
+.net-col { width: 100%; max-width: 32rem; display: flex; flex-direction: column; gap: 0.5rem; }
+.net-big { font-size: 1.3rem; margin: 0.2rem 0; color: var(--accent); }
+#net-profile { width: 100%; background: #000; color: var(--fg); border: 1px solid #333; border-radius: 0.3rem; padding: 0.4rem; margin-bottom: 0.4rem; }
+#net-status { font-size: 0.85rem; color: var(--accent); }

@@ -20,6 +20,7 @@
     <button class="tab mode-tab" data-view="collim">Collim</button>
     <button class="tab mode-tab" data-view="polar">Polar</button>
   </nav>
+  <button class="tab" data-view="network" id="tab-network" title="Réseau : Wi-Fi maison ou point d'accès terrain">📶</button>
   <a id="mc-link" class="tab" href="/mc/" title="Pages Multicam : empilement dans le navigateur (WebGPU), flux RAW du Pi 5">Navigateur ↗</a>
   <button id="night-toggle" title="Mode nuit">🌙</button>
 </header>
@@ -421,6 +422,28 @@
       </div>
       <p id="pa-status"></p>
     </aside>
+  </section>
+  <!-- Vue Réseau : bascule local (Wi-Fi maison) ↔ distant (point d'accès) -->
+  <section class="view" id="view-network">
+    <div class="net-col">
+      <div class="ctrl">
+        <label>Wi-Fi (wlan0)</label>
+        <p class="net-big" id="net-mode">—</p>
+        <p class="pa-note" id="net-detail"></p>
+      </div>
+      <div class="ctrl">
+        <label>Mode terrain : point d'accès</label>
+        <p class="pa-note" id="net-ap"></p>
+        <button class="btn pa-main" id="net-hotspot">Activer le point d'accès</button>
+        <p class="pa-note">Coupe le Wi-Fi maison du Pi ; l'Ethernet et l'écran local restent actifs. Le téléphone se connecte ensuite au réseau du point d'accès.</p>
+      </div>
+      <div class="ctrl">
+        <label>Mode maison : Wi-Fi connu</label>
+        <select id="net-profile"><option value="">Le meilleur réseau visible</option></select>
+        <button class="btn pa-main" id="net-client">Revenir au Wi-Fi</button>
+      </div>
+      <p id="net-status"></p>
+    </div>
   </section>
 </main>
 

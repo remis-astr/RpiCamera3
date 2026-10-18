@@ -1,0 +1,11 @@
+[Unit]
+Description=Rpicamera3 : profil du point d'accès Wi-Fi depuis /etc/rpicamera3/config.toml
+Before=NetworkManager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/rpicamera3-net-init
+
+[Install]
+WantedBy=multi-user.target NetworkManager.service

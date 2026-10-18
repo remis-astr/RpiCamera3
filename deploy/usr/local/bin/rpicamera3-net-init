@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Génère le profil NetworkManager du point d'accès Rpicamera3 depuis
+/etc/rpicamera3/config.toml (section [wifi]). Lancé à chaque démarrage par
+rpicamera3-net-init.service, avant NetworkManager : modifier config.toml puis
+redémarrer suffit. Repris de minicam-net-init (Multicam), simplifié :
+
+- ipv4.method=shared : NetworkManager lance lui-même son dnsmasq (paquet
+  dnsmasq-base, déjà présent) pour le DHCP du point d'accès — pas de dnsmasq
+  système à configurer, pas de conflit en mode client.
+- autoconnect-priority négative : le point d'accès n'est qu'un REPLI ; au
+  démarrage, un Wi-Fi connu (maison) est préféré s'il est visible. Le timer
+  rpicamera3-wifi-watch corrige le cas où le point d'accès a gagné avant le
+  premier scan.
+
+[wifi]
+ap_ssid    = "RPICAMERA3"      nom du réseau
+ap_psk     = "rpicamera3"      8 à 63 caractères
+ap_band    = "bg"              "bg" = 2,4 GHz (indispensable si un MiniCam
+                               Pi Zero 2 W doit s'y connecter) ; "a" = 5 GHz
+                               (débit bien supérieur pour le flux RAW)
+ap_channel = 0                 0 = automatique ; 5 GHz sans radar : 36-48
+ap_address = "192.168.4.1/24"  même plan que Multicam (MiniCam en .3)
+
+Usage : rpicamera3-net-init [--out DIR]   (DIR : test, défaut NetworkManager)
+"""
+from __future__ import annotations
+
+import argparse
+import ipaddress
+import sys
+import tomllib
+import uuid
+from pathlib import Path
+
+CONFIG_PATH = Path("/etc/rpicamera3/config.toml")
+NM_DIR = Path("/etc/NetworkManager/system-connections")
+PROFILE_ID = "Rpicamera3AP"
+DEFAULTS = {"ap_ssid": "RPICAMERA3", "ap_psk": "rpicamera3", "ap_band": "bg",
+            "ap_channel": 0, "ap_address": "192.168.4.1/24"}
+
+
+def load_wifi(path: Path = CONFIG_PATH) -> dict:
+    wifi = dict(DEFAULTS)
+    try:
+        with path.open("rb") as f:
+            wifi.update(tomllib.load(f).get("wifi", {}))
+    except FileNotFoundError:
+        pass
+    except tomllib.TOMLDecodeError as e:
+        print(f"config.toml illisible ({e}), valeurs par défaut", file=sys.stderr)
+    return wifi
+
+
+def render_profile(wifi: dict) -> str:
+    ssid = str(wifi["ap_ssid"])
+    psk = str(wifi["ap_psk"])
+    if not 8 <= len(psk) <= 63:
+        print(f"ap_psk doit faire 8 à 63 caractères, '{DEFAULTS['ap_psk']}' utilisé", file=sys.stderr)
+        psk = DEFAULTS["ap_psk"]
+    band = "a" if str(wifi["ap_band"]) == "a" else "bg"
+    channel = int(wifi.get("ap_channel") or 0)
+    try:
+        addr = ipaddress.IPv4Interface(str(wifi["ap_address"]))
+    except ValueError:
+        print(f"ap_address invalide, {DEFAULTS['ap_address']} utilisé", file=sys.stderr)
+        addr = ipaddress.IPv4Interface(DEFAULTS["ap_address"])
+    conn_uuid = uuid.uuid5(uuid.NAMESPACE_DNS, "rpicamera3-ap")   # stable d'un démarrage à l'autre
+    chan_line = f"channel={channel}\n" if channel else ""
+    return f"""[connection]
+id={PROFILE_ID}
+uuid={conn_uuid}
+type=wifi
+autoconnect=true
+autoconnect-priority=-10
+interface-name=wlan0
+
+[wifi]
+band={band}
+{chan_line}mode=ap
+ssid={ssid}
+powersave=2
+
+[wifi-security]
+key-mgmt=wpa-psk
+proto=rsn
+pairwise=ccmp
+group=ccmp
+psk={psk}
+
+[ipv4]
+address1={addr.with_prefixlen}
+method=shared
+
+[ipv6]
+addr-gen-mode=default
+method=ignore
+
+[proxy]
+"""
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--out", type=Path, default=NM_DIR)
+    ap.add_argument("--config", type=Path, default=CONFIG_PATH)
+    args = ap.parse_args()
+    wifi = load_wifi(args.config)
+    target = args.out / f"{PROFILE_ID}.nmconnection"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(render_profile(wifi))
+    target.chmod(0o600)
+    band = "5 GHz" if str(wifi["ap_band"]) == "a" else "2,4 GHz"
+    print(f"point d'accès '{wifi['ap_ssid']}' {band} ({wifi['ap_address']}) → {target}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

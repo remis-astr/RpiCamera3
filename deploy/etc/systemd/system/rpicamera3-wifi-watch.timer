@@ -1,0 +1,9 @@
+[Unit]
+Description=Rpicamera3 : retour du point d'accès vers un Wi-Fi connu (toutes les 2 min)
+
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=120s
+
+[Install]
+WantedBy=timers.target

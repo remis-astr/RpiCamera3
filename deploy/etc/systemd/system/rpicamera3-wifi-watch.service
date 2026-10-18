@@ -1,0 +1,7 @@
+[Unit]
+Description=Rpicamera3 : retour du point d'accès vers un Wi-Fi connu
+After=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/rpicamera3-wifi-watch
