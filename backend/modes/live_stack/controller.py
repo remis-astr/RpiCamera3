@@ -38,6 +38,9 @@ class LiveStackController:
         self._stop = threading.Event()
         self.mode: str | None = None
         self.last_jpeg: bytes | None = None
+        # Dernier stack float (non étiré) — relu par le mode Galaxy, qui
+        # applique son filtre de structure sur le stack en cours.
+        self.last_rgb: np.ndarray | None = None
         self.progress = {"seen": 0, "stacked": 0, "rejected": 0, "total": 0}
 
     # ── Live ─────────────────────────────────────────────────────────────
@@ -111,6 +114,8 @@ class LiveStackController:
         self.progress["stacked"] = state.num_stacked
         if not state.last_accepted:
             self.progress["rejected"] += 1
+        if state.stack_rgb is not None:
+            self.last_rgb = state.stack_rgb
         if state.stack_rgb is not None and self.progress["seen"] % 2 == 0:
             jpeg = stretch_for_display(state.stack_rgb)
             with self._lock:
@@ -140,4 +145,5 @@ class LiveStackController:
         self._stop.clear()
         self.engine.reset()
         self.last_jpeg = None
+        self.last_rgb = None
         self.progress = {"seen": 0, "stacked": 0, "rejected": 0, "total": 0}

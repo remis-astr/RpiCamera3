@@ -16,7 +16,7 @@ router = APIRouter(prefix="/api/gallery")
 
 @router.get("/list/{category}")
 async def list_category(category: str, request: Request) -> JSONResponse:
-    """category ∈ {photos, videos, lucky, live}."""
+    """category ∈ {photos, videos, lucky, live, galaxy}."""
     try:
         items = request.app.state.storage.list_items(category)
     except ValueError as exc:

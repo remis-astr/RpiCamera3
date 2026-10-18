@@ -76,7 +76,7 @@ backend/
     lucky_stack/        # ✅ moteur complet (score pyrDown + align NCC + stack)
     live_stack/         # ✅ align étoiles (porté Rpicamera2) + stack Halide
     jsk_live/           # ✅ HDR single-frame + débruitage (chemin Halide)
-    galaxy/             # ✅ Frangi/LoG/USM, flou pyramidal + kernel Halide
+    galaxy/             # ✅ Frangi/LoG/USM + contrôleur post-traitement (Live/fichier)
     collimation/        # ✅ détection cercles Newton HoughCircles
     minicam/            # intégration (relais finder) + polar_align.py (✅ core)
   capture/             # acquisition de base, transverse aux modes
@@ -112,15 +112,17 @@ routes → page web dédiée pilotable).
 |---|---|---|---|
 | Lucky Stack RAW | ✅ | ✅ | Jupiter réel via l'UI : rejeu SER 3749 frames → vraie image de Jupiter |
 | Live Stack | ✅ | ✅ | SER étoiles synthétique via l'UI : frames empilées, 0 rejet |
-| JSK Live | ✅ | ⏳ à brancher | RAW12 réel : chemins Halide 32-61ms, ≈ numpy |
-| Galaxy | ✅ | ⏳ à brancher | synthétique : 9.4s→1.07s (8.8×), sortie identique |
+| JSK Live | ✅ | ✅ | RAW12 réel : chemins Halide 32-61ms, ≈ numpy |
+| Galaxy | ✅ | ✅ | via l'API : stack PNG 1080p filtré en 1.3 s, FITS 16-bit 0.4 s ; suivi du stack Live |
 | Collimation | ✅ | ⏳ à brancher | round-trip d'échelle vérifié multi-résolution, <1ms |
 | MiniCam | intégration + polar align core | relais ✅ | relais testé vs M8S réel ; polar align exact |
 
 Patron de branchement (Lucky/Live) : `modes/<mode>/controller.py` (live +
 rejeu fichier, pause preview pendant la capture) → `api/routes_<mode>.py`
-(start/stop/save/status/stack.jpg) → onglet + page dans `web/`. JSK, Galaxy,
-Collimation suivront à l'identique.
+(start/stop/save/status/stack.jpg) → onglet + page dans `web/`. JSK et Galaxy
+le suivent ; Collimation suivra à l'identique. Galaxy est un post-traitement :
+filtre de structure sur le stack Live en cours ou sur une image de la galerie,
+réglable à chaud (thread qui ne retraite qu'au changement), comparaison avant/après.
 
 ## Infrastructure faite
 
@@ -136,8 +138,7 @@ Collimation suivront à l'identique.
 
 ## Pas encore fait
 
-- **UI des 3 modes restants** (JSK, Galaxy, Collimation) : moteurs prêts, à
-  brancher sur le patron Lucky/Live.
+- **UI Collimation** : moteur prêt, à brancher sur le patron Lucky/Live.
 - **Polar Align** : cœur validé ; manque l'UI web (ancienne en Pygame) et le
   plate-solving ASTAP qui fournit les captures.
 - **Stretch avancé** : l'affichage des stacks utilise un étirement percentile+

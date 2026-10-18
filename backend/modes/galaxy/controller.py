@@ -1,0 +1,224 @@
+"""Contrôleur Galaxy — filtre de structure galactique (GalaxyEnhancer) appliqué
+en post-traitement d'une image ciel profond, réglable à chaud depuis l'UI.
+
+Comme dans Rpicamera2, le filtre agit APRÈS l'étirement (image 8-bit) : il
+renforce bras spiraux / halos / poussières sur un stack déjà visible. Deux
+sources :
+  - **live** : le stack en cours du mode Live Stack (relu à chaque nouvelle
+    frame empilée) — on ne duplique pas le pipeline d'empilement.
+  - **fichier** : une image de la galerie (PNG/JPG 8 ou 16 bits, FITS mono
+    ou RGB) — les sources non 8-bit sont étirées comme l'affichage Live.
+
+Le filtre coûte ~1 s en 1080p (bien plus en 4K) : il tourne dans un thread
+qui ne retraite que si la source ou les paramètres ont changé. Un réglage
+pendant un traitement relance simplement un passage ensuite.
+"""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from backend.modes.galaxy.filter import GALAXY_PRESETS, GalaxyEnhancer
+from backend.modes.lucky_stack.controller import stretch_to_u8
+
+log = logging.getLogger(__name__)
+
+# Paramètres réglables depuis l'UI (sous-ensemble des attributs du filtre)
+PARAM_KEYS = ("galaxy_type", "star_reduction", "star_kernel", "sigma_min",
+              "sigma_max", "enhancement", "usm_strength", "n_scales")
+
+
+def load_image_bgr(path: Path) -> np.ndarray:
+    """Charge une image de la galerie en BGR uint8 (étirée si > 8 bits)."""
+    if path.suffix.lower() == ".fits":
+        from astropy.io import fits as _fits
+        with _fits.open(path) as hdul:
+            data = np.asarray(hdul[0].data, dtype=np.float32)
+        if data.ndim == 3 and data.shape[0] == 3:   # FITS RGB : (3, H, W)
+            data = np.transpose(data, (1, 2, 0))
+        if data.ndim == 2:
+            data = np.repeat(data[:, :, None], 3, axis=2)
+        return cv2.cvtColor(stretch_to_u8(data), cv2.COLOR_RGB2BGR)
+    img = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+    if img is None:
+        raise ValueError(f"image illisible: {path.name}")
+    if img.ndim == 2:
+        img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+    elif img.shape[2] == 4:
+        img = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
+    if img.dtype != np.uint8:   # PNG 16 bits : étirement comme l'affichage
+        rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB).astype(np.float32)
+        img = cv2.cvtColor(stretch_to_u8(rgb), cv2.COLOR_RGB2BGR)
+    return img
+
+
+def _jpeg(bgr: np.ndarray) -> bytes:
+    ok, buf = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 88])
+    return buf.tobytes() if ok else b""
+
+
+class GalaxyController:
+    def __init__(self, storage, livestack_getter=None):
+        self.storage = storage
+        # Fonction renvoyant le LiveStackController (ou None) — résolue à
+        # l'usage, le Live Stack étant créé paresseusement par ses routes.
+        self._livestack_getter = livestack_getter
+        self.enhancer = GalaxyEnhancer()
+        self.enhancer.enabled = True
+        self.preset = 1
+        self.enhancer.apply_preset(self.preset)
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.source: str | None = None        # 'live' | 'file' | None
+        self.source_name: str | None = None
+        self._base: np.ndarray | None = None  # BGR uint8 avant filtre
+        self._live_seen = -1                  # nb empilées déjà traité (live)
+        self._dirty = False
+        self.result: np.ndarray | None = None
+        self.before_jpeg: bytes | None = None
+        self.after_jpeg: bytes | None = None
+        self.busy = False
+        self.passes = 0
+        self.elapsed_ms = 0
+        self.error: str | None = None
+
+    # ── Paramètres ───────────────────────────────────────────────────────
+    def apply_preset(self, idx: int) -> None:
+        with self._lock:
+            self.preset = idx
+            self.enhancer.apply_preset(idx)
+            self._dirty = True
+        self._wake.set()
+
+    def configure(self, **kwargs) -> None:
+        vals = {k: v for k, v in kwargs.items() if k in PARAM_KEYS and v is not None}
+        if not vals:
+            return
+        with self._lock:
+            self.enhancer.configure(**vals)
+            self._dirty = True
+        self._wake.set()
+
+    def params(self) -> dict:
+        e = self.enhancer
+        return {k: getattr(e, k) for k in PARAM_KEYS}
+
+    # ── Sources ──────────────────────────────────────────────────────────
+    def use_file(self, path: Path) -> None:
+        img = load_image_bgr(path)
+        with self._lock:
+            self.source, self.source_name = "file", path.name
+            self._base = img
+            self.before_jpeg = _jpeg(img)
+            self._dirty = True
+        self._ensure_thread()
+        self._wake.set()
+
+    def use_live(self) -> None:
+        with self._lock:
+            self.source, self.source_name = "live", "Live Stack"
+            self._base = None
+            self._live_seen = -1
+        self._ensure_thread()
+        self._wake.set()
+
+    def stop(self) -> None:
+        """Arrête le suivi du Live Stack (l'image affichée reste)."""
+        with self._lock:
+            if self.source == "live":
+                self.source = None
+
+    def shutdown(self) -> None:
+        self._stop.set()
+        self._wake.set()
+        if self._thread is not None:
+            self._thread.join(timeout=10.0)
+
+    # ── Thread de traitement ─────────────────────────────────────────────
+    def _ensure_thread(self) -> None:
+        if self._thread is None or not self._thread.is_alive():
+            self._stop.clear()
+            self._thread = threading.Thread(target=self._loop, daemon=True, name="galaxy")
+            self._thread.start()
+
+    def _poll_live(self) -> None:
+        """Relit le stack Live s'il a progressé depuis le dernier passage."""
+        ls = self._livestack_getter() if self._livestack_getter else None
+        if ls is None:
+            return
+        n = ls.progress.get("stacked", 0)
+        rgb = ls.last_rgb
+        if rgb is None or n == self._live_seen:
+            return
+        img = cv2.cvtColor(stretch_to_u8(rgb), cv2.COLOR_RGB2BGR)
+        with self._lock:
+            if self.source != "live":
+                return
+            self._live_seen = n
+            self._base = img
+            self.before_jpeg = _jpeg(img)
+            self._dirty = True
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            # En live, on revient régulièrement voir si le stack a avancé
+            self._wake.wait(timeout=1.0)
+            self._wake.clear()
+            if self.source == "live":
+                try:
+                    self._poll_live()
+                except Exception:
+                    log.exception("Lecture du stack Live impossible")
+            with self._lock:
+                if not self._dirty or self._base is None:
+                    continue
+                base = self._base
+                self._dirty = False
+                # Copie des réglages : un changement pendant le traitement
+                # remet _dirty et provoque un nouveau passage.
+                enh = GalaxyEnhancer()
+                enh.configure(enabled=True, **self.params())
+            self.busy = True
+            t0 = time.perf_counter()
+            try:
+                out = enh.process(base)
+                self.error = None
+            except Exception as exc:
+                log.exception("Filtre Galaxy en échec")
+                self.error = str(exc)
+                self.busy = False
+                continue
+            jpeg = _jpeg(out)
+            with self._lock:
+                self.result = out
+                self.after_jpeg = jpeg
+                self.passes += 1
+                self.elapsed_ms = int((time.perf_counter() - t0) * 1000)
+            self.busy = False
+
+    # ── Sortie ───────────────────────────────────────────────────────────
+    def save(self) -> dict:
+        with self._lock:
+            out = self.result
+        if out is None:
+            raise RuntimeError("aucune image filtrée à sauver")
+        png_path = self.storage.stack_path("galaxy", "png")
+        cv2.imwrite(str(png_path), out)
+        return {"png": str(png_path.relative_to(self.storage.base))}
+
+    def status(self) -> dict:
+        base = self._base
+        return {"source": self.source, "source_name": self.source_name,
+                "busy": self.busy, "pending": self._dirty, "passes": self.passes,
+                "elapsed_ms": self.elapsed_ms, "error": self.error,
+                "size": None if base is None else [base.shape[1], base.shape[0]],
+                "live_stacked": self._live_seen if self.source == "live" else None,
+                "preset": self.preset, "params": self.params(),
+                "presets": [p["name"] for p in GALAXY_PRESETS]}

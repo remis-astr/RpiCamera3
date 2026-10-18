@@ -16,7 +16,7 @@
     <button class="tab mode-tab" data-view="lucky">Lucky</button>
     <button class="tab mode-tab" data-view="live">Live</button>
     <button class="tab mode-tab" data-view="jsk">JSK</button>
-    <button class="tab mode-tab" data-view="modes" data-mode="galaxy">Galaxy</button>
+    <button class="tab mode-tab" data-view="galaxy">Galaxy</button>
     <button class="tab mode-tab" data-view="modes" data-mode="collim">Collim</button>
   </nav>
   <button id="night-toggle" title="Mode nuit">🌙</button>
@@ -65,6 +65,7 @@
         <option value="videos">Vidéos</option>
         <option value="lucky">Stacks Lucky</option>
         <option value="live">Stacks Live</option>
+        <option value="galaxy">Galaxy</option>
       </select>
       <span id="disk-usage"></span>
     </div>
@@ -186,6 +187,57 @@
         <button class="btn" id="jsk-replay">⏺ Rendre</button>
       </fieldset>
       <p id="jsk-status"></p>
+    </aside>
+  </section>
+
+  <!-- Vue Galaxy (filtre de structure, fonctionnelle) -->
+  <section class="view" id="view-galaxy">
+    <div class="preview-col">
+      <div id="gx-wrap"><img id="gx-image" alt="Galaxy"></div>
+    </div>
+    <aside class="controls">
+      <fieldset class="rec">
+        <legend>Source</legend>
+        <div class="actions">
+          <button class="btn" id="gx-live">▶ Stack Live en cours</button>
+          <button class="btn stop" id="gx-stop">■ Stop</button>
+        </div>
+        <select id="gx-file"><option value="">— image de la galerie —</option></select>
+        <button class="btn" id="gx-load">Charger</button>
+      </fieldset>
+      <div class="ctrl">
+        <label>Type de galaxie (preset)</label>
+        <select id="gx-preset">
+          <option value="0">Elliptique</option>
+          <option value="1" selected>Spirale</option>
+          <option value="2">Par la tranche</option>
+        </select>
+      </div>
+      <div class="ctrl">
+        <label>Structure (Frangi) <span id="gx-enh-v">2.0</span></label>
+        <input type="range" id="gx-enh" min="0" max="5" step="0.1" value="2.0" data-key="enhancement">
+        <label>Détails (USM) <span id="gx-usm-v">1.0</span></label>
+        <input type="range" id="gx-usm" min="0" max="5" step="0.1" value="1.0" data-key="usm_strength">
+      </div>
+      <div class="ctrl">
+        <label>Réduction d'étoiles <span id="gx-sr-v">0.65</span></label>
+        <input type="range" id="gx-sr" min="0" max="1" step="0.05" value="0.65" data-key="star_reduction">
+        <label>Taille max étoiles <span id="gx-sk-v">7</span> px</label>
+        <input type="range" id="gx-sk" min="3" max="15" step="2" value="7" data-key="star_kernel">
+      </div>
+      <div class="ctrl">
+        <label>Échelle min <span id="gx-smin-v">5</span> px</label>
+        <input type="range" id="gx-smin" min="1" max="40" step="1" value="5" data-key="sigma_min">
+        <label>Échelle max <span id="gx-smax-v">30</span> px</label>
+        <input type="range" id="gx-smax" min="5" max="120" step="1" value="30" data-key="sigma_max">
+        <label>Nombre d'échelles <span id="gx-ns-v">4</span></label>
+        <input type="range" id="gx-ns" min="2" max="6" step="1" value="4" data-key="n_scales">
+      </div>
+      <div class="actions">
+        <button class="btn" id="gx-before">◐ Avant (maintenir)</button>
+        <button class="btn" id="gx-save">💾 Sauver</button>
+      </div>
+      <p id="gx-status"></p>
     </aside>
   </section>
 

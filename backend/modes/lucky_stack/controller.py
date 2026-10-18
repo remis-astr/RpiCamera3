@@ -26,15 +26,21 @@ from backend.modes.lucky_stack.engine import LuckyStackRawEngine, StackResult
 log = logging.getLogger(__name__)
 
 
-def stretch_for_display(rgb: np.ndarray, black_pct: float = 1.0,
-                        white_pct: float = 99.8, gamma: float = 0.5) -> bytes:
-    """RGB float32 [0,65535] → JPEG 8-bit affichable. Étirement percentile +
+def stretch_to_u8(rgb: np.ndarray, black_pct: float = 1.0,
+                  white_pct: float = 99.8, gamma: float = 0.5) -> np.ndarray:
+    """RGB float (échelle quelconque) → RGB uint8 étiré. Étirement percentile +
     gamma simple (le stretch avancé GHS/asinh viendra comme étage partagé)."""
     lo = np.percentile(rgb, black_pct)
     hi = np.percentile(rgb, white_pct)
     norm = np.clip((rgb - lo) / max(hi - lo, 1e-6), 0, 1)
     norm = np.power(norm, gamma)
-    img8 = (norm * 255).astype(np.uint8)
+    return (norm * 255).astype(np.uint8)
+
+
+def stretch_for_display(rgb: np.ndarray, black_pct: float = 1.0,
+                        white_pct: float = 99.8, gamma: float = 0.5) -> bytes:
+    """RGB float32 [0,65535] → JPEG 8-bit affichable (voir stretch_to_u8)."""
+    img8 = stretch_to_u8(rgb, black_pct, white_pct, gamma)
     ok, buf = cv2.imencode(".jpg", cv2.cvtColor(img8, cv2.COLOR_RGB2BGR),
                            [cv2.IMWRITE_JPEG_QUALITY, 85])
     return buf.tobytes() if ok else b""

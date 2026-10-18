@@ -13,6 +13,7 @@ Arborescence (base configurable, défaut ~/rpicamera3, sur NVMe) :
       videos/<YYYY-MM-DD>/     video_<stamp>.{ser,h264,mjpeg}
       stacks/lucky/<date>/     lucky_<stamp>.{png,fits}
       stacks/live/<date>/      live_<stamp>.{png,fits}
+      stacks/galaxy/<date>/    galaxy_<stamp>.png  (filtre structure appliqué)
       timelapse/<session_id>/  (dossier de session, voir timelapse.py)
       allsky/<session_id>/
 
@@ -32,6 +33,7 @@ _CATEGORIES = {
     "videos": ("videos", {".ser", ".h264", ".mjpeg", ".mp4"}),
     "lucky": ("stacks/lucky", {".png", ".fits"}),
     "live": ("stacks/live", {".png", ".fits"}),
+    "galaxy": ("stacks/galaxy", {".png"}),
 }
 
 

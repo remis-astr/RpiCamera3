@@ -16,6 +16,7 @@ from backend.storage import Storage
 from backend.api.routes_capture import router as capture_router
 from backend.api.routes_control import router as control_router
 from backend.api.routes_guide import router as guide_router
+from backend.api.routes_galaxy import router as galaxy_router
 from backend.api.routes_gallery import router as gallery_router
 from backend.api.routes_health import router as health_router
 from backend.api.routes_jsk import router as jsk_router
@@ -62,6 +63,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     yield
 
     stop_preview_loop(app)
+    galaxy = getattr(app.state, "galaxy", None)
+    if galaxy is not None:
+        galaxy.shutdown()
     camera.close()
 
 
@@ -90,6 +94,7 @@ def create_app() -> FastAPI:
     app.include_router(lucky_router)
     app.include_router(live_router)
     app.include_router(jsk_router)
+    app.include_router(galaxy_router)
     app.include_router(raw_router)
     app.mount("/static", StaticFiles(directory=str(WEB_DIR / "static")), name="static")
     return app
