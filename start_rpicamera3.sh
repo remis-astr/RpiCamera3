@@ -37,9 +37,13 @@ done
 # souris (l'écran HDMI 2 quand il est branché). La règle labwc sur son
 # identifiant (chrome-127.0.0.1*, voir deploy/README.md) l'envoie sur
 # l'écran 7" (HDMI-A-1), sans bordure, puis le passe en plein écran.
+# Profil Chromium à part : l'UI n'hérite pas des réglages expérimentaux
+# (chrome://flags) du navigateur de l'utilisateur, qui faisaient afficher
+# une barre d'avertissement en haut de l'écran.
 echo "[Rpicamera3] Ouverture de l'UI en plein écran..."
 chromium \
     --app=http://127.0.0.1:8000/ \
+    --user-data-dir="$HOME/.config/rpicamera3-kiosk" \
     --ozone-platform=wayland \
     --disable-session-crashed-bubble \
     --disable-infobars \
