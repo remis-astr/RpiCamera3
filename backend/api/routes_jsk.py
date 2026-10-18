@@ -7,6 +7,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from backend.api.idle_watchdog import mark_seen
 from backend.api.routes_files import resolve_ref
 from backend.api.modes_memory import release_others
 from backend.api.routes_preview import pause_preview, resume_preview
@@ -63,6 +64,7 @@ async def start_live(body: LiveBody, request: Request) -> JSONResponse:
     release_others(request.app, "jsk")
     ctrl.configure(**{k: v for k, v in body.model_dump().items() if k not in ("fps", "record")})
     pause_preview(request.app)
+    mark_seen(request.app, "jsk")
     ctrl.start_live(request.app.state.camera, fps=body.fps, record=body.record)
     return JSONResponse({"started": "live", "recording": body.record})
 
@@ -109,6 +111,7 @@ async def stop(request: Request) -> JSONResponse:
 
 @router.get("/status")
 async def status(request: Request) -> JSONResponse:
+    mark_seen(request.app, "jsk")
     return JSONResponse(_controller(request).status())
 
 

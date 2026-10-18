@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -13,6 +14,7 @@ from starlette.requests import Request
 from backend.camera.controller import CameraController
 from backend.config import load_config
 from backend.storage import Storage
+from backend.api import idle_watchdog
 from backend.api.routes_capture import router as capture_router
 from backend.api.routes_collimation import router as collimation_router
 from backend.api.routes_control import router as control_router
@@ -67,9 +69,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         app.state.camera_error = str(exc)
     else:
         start_preview_loop(app)
+    app.state.ui_seen = {}
+    watchdog = asyncio.create_task(idle_watchdog.run(app))
 
     yield
 
+    watchdog.cancel()
     stop_preview_loop(app)
     galaxy = getattr(app.state, "galaxy", None)
     if galaxy is not None:

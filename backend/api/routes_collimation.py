@@ -7,6 +7,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from backend.api.idle_watchdog import mark_seen
 from backend.api.routes_preview import get_preview_jpeg
 from backend.api.routes_files import resolve_ref
 from backend.modes.collimation.controller import CollimationController
@@ -57,6 +58,7 @@ class FileBody(BaseModel):
 
 @router.post("/live")
 async def start_live(request: Request) -> JSONResponse:
+    mark_seen(request.app, "collimation")
     _controller(request).start_live()
     return JSONResponse({"started": "live"})
 
@@ -66,6 +68,7 @@ async def start_file(body: FileBody, request: Request) -> JSONResponse:
     path = resolve_ref(request.app, body.rel)
     if path is None or path.suffix.lower() not in _IMAGE_EXTS:
         return JSONResponse({"error": "image introuvable"}, status_code=404)
+    mark_seen(request.app, "collimation")
     try:
         _controller(request).start_file(path)
     except ValueError as exc:
@@ -101,6 +104,7 @@ async def place(body: PlaceBody, request: Request) -> JSONResponse:
 
 @router.get("/status")
 async def status(request: Request) -> JSONResponse:
+    mark_seen(request.app, "collimation")
     return JSONResponse(_controller(request).status())
 
 
