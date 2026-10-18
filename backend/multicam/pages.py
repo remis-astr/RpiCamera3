@@ -24,12 +24,18 @@ _TEXT_EXTS = {".html", ".js", ".css"}
 _HIDE_NAV = ('<style>/* Rpicamera3 : pages Multicam sans routes ici */'
              'a[href$="guidage.html"],a[href$="photos_gallery.html"]{display:none!important}</style>')
 # Le lien « Caméra » et le logo ramènent au choix du mode de traitement
-# (Pi 5 ou navigateur) au lieu d'ouvrir directement l'interface Rpicamera3.
+# (Pi 5 ou navigateur) au lieu d'ouvrir directement l'interface Rpicamera3 ;
+# curseur « Meilleures … % » de Lucky étendu à 100 %.
 _MODE_LINK = (
     '<script>addEventListener("DOMContentLoaded",()=>{'
     'document.querySelectorAll(\'a[href="/"]\').forEach(a=>{a.href="/?choose";'
     'if(!a.classList.contains("brand")){a.textContent="⇄ Mode";'
-    'a.title="Changer de mode de traitement (Pi 5 ou navigateur)";}});});</script>')
+    'a.title="Changer de mode de traitement (Pi 5 ou navigateur)";}});'
+    # Sélection locale jusqu'à 100 % (stacker.js le gère : seuil au minimum
+    # de la fenêtre) : la présélection du Pi peut faire tout le tri, et le
+    # GPU suit sans peine si on empile tout ce qui arrive.
+    'const q=document.getElementById("quality-slider");if(q)q.max="100";'
+    '});</script>')
 # Badge « calcul GPU / processeur », en tête de la zone d'image (au-dessus
 # du bandeau de Multicam) : Multicam ne signale que l'échec du WebGPU
 # (#gpu-warn) ; le badge dit aussi quand le GPU est actif, et suit ce
