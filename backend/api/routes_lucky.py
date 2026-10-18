@@ -33,6 +33,19 @@ class ReplayBody(BaseModel):
     search_radius: int = Field(16, ge=4, le=64)
 
 
+class WaveletsBody(BaseModel):
+    amounts: list[float] | None = Field(None, min_length=1, max_length=4)
+    denoise: float | None = Field(None, ge=0.0, le=3.0)
+
+
+@router.post("/wavelets")
+async def wavelets(body: WaveletsBody, request: Request) -> JSONResponse:
+    """Ondelettes à trous (aperçu + PNG) — ré-affiche aussitôt le dernier stack."""
+    if body.amounts and any(not 0.0 <= a <= 10.0 for a in body.amounts):
+        return JSONResponse({"error": "gains d'ondelettes entre 0 et 10"}, status_code=422)
+    return JSONResponse(_controller(request).set_wavelets(body.amounts, body.denoise))
+
+
 @router.post("/live")
 async def start_live(body: StartLiveBody, request: Request) -> JSONResponse:
     ctrl = _controller(request)

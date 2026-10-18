@@ -151,6 +151,21 @@ $("lk-replay").addEventListener("click", () => {
   luckyPost("replay", { rel, bl_scale: $("lk-ser-ext").checked ? 1.0 : 16.0, ...luckyParams() });
 });
 
+// Ondelettes : envoi au relâchement, ré-affichage immédiat côté serveur
+const LK_WAV = ["lk-w1", "lk-w2", "lk-w3", "lk-w4", "lk-wd"];
+LK_WAV.forEach((id) => {
+  $(id).addEventListener("input", () => $(id + "-v").textContent = Number($(id).value).toFixed(1));
+  $(id).addEventListener("change", async () => {
+    const r = await api("/api/lucky/wavelets", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ amounts: LK_WAV.slice(0, 4).map((k) => parseFloat($(k).value)),
+                             denoise: parseFloat($("lk-wd").value) }),
+    });
+    if (r.error || r.detail) $("lk-status").textContent = "⚠ " + (r.error || "réglage refusé");
+    else $("lucky-stack").src = "/api/lucky/stack.jpg?t=" + Date.now();
+  });
+});
+
 async function luckyRefresh() {
   if (!$("view-lucky").classList.contains("active")) return;
   try {

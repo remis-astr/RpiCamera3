@@ -23,6 +23,7 @@ import numpy as np
 from backend.capture.ser import SerReader
 from backend.modes.lucky_stack.engine import LuckyStackRawEngine, StackResult
 from backend.processing.stretch import StretchParams, stretch_u8
+from backend.processing.wavelets import apply_wavelets
 
 log = logging.getLogger(__name__)
 
@@ -59,6 +60,11 @@ class LuckyStackController:
         self.last_result: StackResult | None = None
         self.last_jpeg: bytes | None = None
         self.progress = {"ingested": 0, "total": 0, "stacks": 0}
+        # Accentuation par ondelettes (aperçu + PNG seulement, FITS brut) :
+        # mêmes réglages que la page Lucky de Multicam (4 couches 0-10,
+        # débruitage de la couche 1 en × bruit).
+        self.wavelets = [0.0, 0.0, 0.0, 0.0]
+        self.wavelet_denoise = 0.0
 
     # ── Live ─────────────────────────────────────────────────────────────
     def start_live(self, camera, restack_interval_s: float = 5.0,
@@ -111,9 +117,14 @@ class LuckyStackController:
         if self.mode:
             raise RuntimeError("Lucky Stack déjà actif")
         self._reset()
+        # Profondeur réelle du fichier : elle fixe la pleine échelle du filtre
+        # de contraste des AP (un SER 8 bits jugé sur 4095 ne gardait presque
+        # aucun AP et retombait sur toute la grille, ciel noir compris).
+        with SerReader(ser_path) as r:
+            self._engine_kwargs["bit_depth"] = r.header.bit_depth
         if bl_scale is not None:
             self._engine_kwargs["bl_scale"] = bl_scale
-            self.engine = LuckyStackRawEngine(**self._engine_kwargs)
+        self.engine = LuckyStackRawEngine(**self._engine_kwargs)
         self.mode = "replay"
         self._thread = threading.Thread(
             target=self._replay_loop, args=(ser_path,), daemon=True, name="lucky-replay")
@@ -129,9 +140,10 @@ class LuckyStackController:
                     if self._stop.is_set():
                         break
                     frame = r.frame(i)
-                    if frame.ndim == 3:   # SER couleur déjà débayérisé : non géré par le moteur RAW
-                        break
-                    self.engine.add_frame(frame.astype(np.uint16))
+                    if frame.ndim == 3:   # SER couleur déjà débayérisé (ex. Rpicamera2)
+                        self.engine.add_rgb_frame(frame)
+                    else:
+                        self.engine.add_frame(frame.astype(np.uint16))
                     self.progress["ingested"] = i + 1
             if self.engine.ready():
                 self._do_stack()
@@ -143,11 +155,30 @@ class LuckyStackController:
     # ── Stack + sauvegarde ───────────────────────────────────────────────
     def _do_stack(self) -> None:
         result = self.engine.build_stack()
-        jpeg = stretch_for_display(result.rgb)
+        jpeg = stretch_for_display(self._rendered(result.rgb))
         with self._lock:
             self.last_result = result
             self.last_jpeg = jpeg
             self.progress["stacks"] += 1
+
+    def _rendered(self, rgb: np.ndarray) -> np.ndarray:
+        """Stack linéaire → stack accentué (ondelettes) pour l'aperçu/PNG."""
+        return apply_wavelets(rgb, self.wavelets, self.wavelet_denoise)
+
+    def set_wavelets(self, amounts=None, denoise=None) -> dict:
+        """Change l'accentuation et ré-affiche tout de suite le dernier stack
+        (sans le refaire)."""
+        if amounts is not None:
+            self.wavelets = [float(a) for a in amounts][:4] + [0.0] * (4 - len(amounts[:4]))
+        if denoise is not None:
+            self.wavelet_denoise = float(denoise)
+        with self._lock:
+            result = self.last_result
+        if result is not None:
+            jpeg = stretch_for_display(self._rendered(result.rgb))
+            with self._lock:
+                self.last_jpeg = jpeg
+        return {"wavelets": self.wavelets, "denoise": self.wavelet_denoise}
 
     def save(self) -> dict:
         """Sauve le dernier stack : PNG étiré (aperçu) + FITS RGB float32
@@ -159,7 +190,7 @@ class LuckyStackController:
         from backend.capture.fits_writer import write_stack_fits
 
         png_path = self.storage.stack_path("lucky", "png")
-        cv2.imwrite(str(png_path), cv2.cvtColor(stretch_to_u8(result.rgb), cv2.COLOR_RGB2BGR))
+        cv2.imwrite(str(png_path), cv2.cvtColor(stretch_to_u8(self._rendered(result.rgb)), cv2.COLOR_RGB2BGR))
         fits_path = png_path.with_suffix(".fits")
         write_stack_fits(fits_path, result.rgb, full_scale=65535.0, nstack=result.n_frames,
                          stackmod="lucky")
@@ -178,6 +209,7 @@ class LuckyStackController:
                 "n_frames": r.n_frames, "n_aps": r.n_aps,
                 "mean_quality": round(r.mean_quality, 3), "elapsed_ms": round(r.elapsed_ms),
             },
+            "wavelets": self.wavelets, "wavelet_denoise": self.wavelet_denoise,
         }
 
     def stop(self) -> None:

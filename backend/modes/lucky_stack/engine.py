@@ -89,6 +89,7 @@ class _PoolEntry:
     bayer_bl: np.ndarray = field(repr=False)   # float32, BL-soustrait, espace CSI-2 x16
     g1: np.ndarray = field(repr=False)
     center: tuple[float, float] | None = None   # barycentre du disque (plan G1)
+    rgb: np.ndarray | None = field(default=None, repr=False)   # source RGB (sinon Bayer)
 
     def __lt__(self, other: "_PoolEntry") -> bool:
         return self.score < other.score
@@ -145,8 +146,42 @@ class LuckyStackRawEngine:
         score = hb.sharpness_mc(g1)
 
         with self._lock:
+            if self._heap and self._heap[0].rgb is not None:
+                self._heap.clear()   # pool RGB précédent : on ne mélange pas
             self.tested += 1
             entry = _PoolEntry(score, self._counter, bayer_bl, g1, disc_center(g1))
+            if len(self._heap) < self.buffer_size:
+                heapq.heappush(self._heap, entry)
+                self._counter += 1
+                self.accepted += 1
+            elif score > self._heap[0].score:
+                heapq.heapreplace(self._heap, entry)
+                self._counter += 1
+                self.accepted += 1
+        return score
+
+    def add_rgb_frame(self, rgb: np.ndarray) -> float:
+        """Frame déjà débayérisée (SER couleur, ex. enregistrements
+        Rpicamera2) : score et alignement sur le vert ramené à la
+        demi-résolution — même échelle que le plan G1 du chemin Bayer, donc
+        même grille d'AP et même rayon de recherche ; le warp se fait ensuite
+        sur les 3 canaux pleine résolution (build_stack). Fond (percentile 5
+        par canal) retiré comme le niveau de noir du chemin RAW."""
+        rgb = rgb.astype(np.float32)
+        if self._bl is None or self._bl_age >= 30:
+            self._bl = tuple(float(np.percentile(rgb[::4, ::4, c], 5)) for c in range(3))
+            self._bl_age = 0
+        else:
+            self._bl_age += 1
+        rgb = np.maximum(rgb - np.array(self._bl[:3], dtype=np.float32), 0.0)
+        h, w = rgb.shape[:2]
+        g1 = cv2.resize(rgb[:, :, 1], (w // 2, h // 2), interpolation=cv2.INTER_AREA)
+        score = hb.sharpness_mc(np.ascontiguousarray(g1))
+        with self._lock:
+            if self._heap and self._heap[0].rgb is None:
+                self._heap.clear()   # pool Bayer précédent : on ne mélange pas
+            self.tested += 1
+            entry = _PoolEntry(score, self._counter, None, g1, disc_center(g1), rgb)
             if len(self._heap) < self.buffer_size:
                 heapq.heappush(self._heap, entry)
                 self._counter += 1
@@ -192,6 +227,7 @@ class LuckyStackRawEngine:
         n_aps = len(positions)
 
         field_builder = DisplacementFieldBuilder()
+        full_grid = half_grid = None   # grilles du chemin RGB (créées au besoin)
 
         # Accumulateur unique (h2, w2, 4) : les 4 plans Bayer empilés en
         # canaux → un seul cv2.remap multi-canal par frame au lieu de 4 (même
@@ -224,10 +260,22 @@ class LuckyStackRawEngine:
             map_x, map_y = field_builder.build_remap(h2, w2, positions, dx, dy, quality,
                                                        self.min_ap_quality)
 
-            r, g1, g2, b = split_rggb(entry.bayer_bl)
-            planes = np.stack([r, g1, g2, b], axis=-1)  # (h2, w2, 4) float32
-            warped = cv2.remap(planes, map_x, map_y, cv2.INTER_LINEAR,
-                               borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+            if entry.rgb is not None:
+                # Source RGB : champ de déplacement (demi-résolution) agrandi
+                # ×2 en pleine résolution, warp des 3 canaux.
+                H, W = entry.rgb.shape[:2]
+                if full_grid is None:
+                    full_grid = np.meshgrid(np.arange(W, dtype=np.float32), np.arange(H, dtype=np.float32))
+                    half_grid = np.meshgrid(np.arange(w2, dtype=np.float32), np.arange(h2, dtype=np.float32))
+                fx = full_grid[0] + 2.0 * cv2.resize(map_x - half_grid[0], (W, H), interpolation=cv2.INTER_LINEAR)
+                fy = full_grid[1] + 2.0 * cv2.resize(map_y - half_grid[1], (W, H), interpolation=cv2.INTER_LINEAR)
+                warped = cv2.remap(entry.rgb, fx, fy, cv2.INTER_LINEAR,
+                                   borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+            else:
+                r, g1, g2, b = split_rggb(entry.bayer_bl)
+                planes = np.stack([r, g1, g2, b], axis=-1)  # (h2, w2, 4) float32
+                warped = cv2.remap(planes, map_x, map_y, cv2.INTER_LINEAR,
+                                   borderMode=cv2.BORDER_CONSTANT, borderValue=0)
 
             weight = float(raw_score / s_max) * (0.5 + 0.5 * float(np.mean(quality)))
             weight = max(weight, 1e-6)
@@ -239,8 +287,14 @@ class LuckyStackRawEngine:
             quality_count += 1
 
         acc /= total_weight
-        bayer_stack = merge_rggb(acc[:, :, 0], acc[:, :, 1], acc[:, :, 2], acc[:, :, 3])
-        rgb = hb.debayer_f32(bayer_stack, r_gain, b_gain)
+        if ref.rgb is not None:
+            # échelle commune avec le chemin Bayer : [0, 65535] pleine échelle
+            rgb = acc * np.float32(65535.0 / self.full_scale)
+            rgb[:, :, 0] *= r_gain
+            rgb[:, :, 2] *= b_gain
+        else:
+            bayer_stack = merge_rggb(acc[:, :, 0], acc[:, :, 1], acc[:, :, 2], acc[:, :, 3])
+            rgb = hb.debayer_f32(bayer_stack, r_gain, b_gain)
 
         elapsed_ms = (time.perf_counter() - t0) * 1000
         log.info("[LuckyStackRaw] %d frames, %d APs, %.0fms", len(entries), n_aps, elapsed_ms)
