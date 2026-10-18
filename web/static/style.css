@@ -286,10 +286,13 @@ body.night .vw-focus { background: rgba(10,0,0,0.88); border-color: #400; }
 .ch-card { background: var(--panel); border-radius: 0.5rem; padding: 0.9rem; display: flex; flex-direction: column; gap: 0.5rem; }
 .ch-card p { margin: 0; font-size: 0.9rem; }
 .ch-card .ch-title { font-size: 1.1rem; color: var(--accent); }
+.ch-icon { width: 1.4em; height: 1.4em; vertical-align: -0.35em; }
 .ch-card .ch-tip, .ch-card .ch-gpu { color: var(--dim); font-size: 0.82rem; }
 .ch-card .ch-gpu.ok { color: #7c7; }
 .ch-card .ch-gpu.cpu { color: #fa4; }
-.ch-card .btn.pa-main { flex: 1; margin-top: auto; }
+.ch-card .actions { margin-top: auto; }
+.ch-card .actions .btn { flex: 1; }
+.ch-card > .btn { margin-top: auto; }
 .ch-remember { font-size: 0.85rem; color: var(--dim); }
 
 /* Mode distant (écran du Pi) : toute la largeur, adresses en grille (tient
