@@ -71,6 +71,31 @@ async def wavelets(body: WaveletsBody, request: Request) -> JSONResponse:
     return JSONResponse(_controller(request).set_wavelets(body.amounts, body.denoise))
 
 
+class ColorBody(BaseModel):
+    saturation: float | None = Field(None, ge=0.0, le=3.0)
+    clahe_clip: float | None = Field(None, ge=0.0, le=8.0)      # 0 = désactivé
+    clahe_tiles: int | None = Field(None, ge=2, le=32)
+
+
+class WBBody(BaseModel):
+    r: float | None = Field(None, ge=0.25, le=4.0)    # gain rouge (manuel)
+    b: float | None = Field(None, ge=0.25, le=4.0)    # gain bleu (manuel)
+    auto: bool | None = None                           # auto à chaque stack
+    once: bool = False                                 # calcul auto ponctuel
+
+
+@router.post("/wb")
+async def wb(body: WBBody, request: Request) -> JSONResponse:
+    """Balance des blancs du stack (aperçu + PNG, FITS brut)."""
+    return JSONResponse(_controller(request).set_wb(**body.model_dump()))
+
+
+@router.post("/color")
+async def color(body: ColorBody, request: Request) -> JSONResponse:
+    """Saturation et CLAHE (aperçu + PNG, FITS brut) — ré-affiche aussitôt."""
+    return JSONResponse(_controller(request).set_color(**body.model_dump()))
+
+
 @router.post("/stretch")
 async def stretch(body: StretchBody, request: Request) -> JSONResponse:
     """Étirement d'affichage du stack (aperçu + PNG) — ré-affiche aussitôt."""

@@ -169,6 +169,21 @@
         <input type="range" id="lk-wd" min="0" max="3" step="0.1" value="0">
       </fieldset>
       <fieldset class="rec stretch" id="lk-stretch" data-legend="Étirement (aperçu + PNG, FITS brut)"></fieldset>
+      <fieldset class="rec" id="lk-color">
+        <legend>Couleur et contraste local (aperçu + PNG)</legend>
+        <label><input type="checkbox" id="lk-wb-auto" checked> Balance des blancs auto à chaque stack</label>
+        <div class="actions"><button class="btn" id="lk-wb-once" title="Neutralise la couleur moyenne de l'objet sur le dernier stack">Balance auto maintenant</button></div>
+        <label>Gain rouge <span id="lk-wbr-v">1.00</span></label>
+        <input type="range" id="lk-wbr" min="0.25" max="4" step="0.01" value="1">
+        <label>Gain bleu <span id="lk-wbb-v">1.00</span></label>
+        <input type="range" id="lk-wbb" min="0.25" max="4" step="0.01" value="1">
+        <label>Saturation <span id="lk-sat-v">1.00</span></label>
+        <input type="range" id="lk-sat" min="0" max="3" step="0.05" value="1">
+        <label>CLAHE <span id="lk-cl-v">0.0</span> <span class="pa-note">(0 = désactivé)</span></label>
+        <input type="range" id="lk-cl" min="0" max="8" step="0.1" value="0">
+        <label>Tuiles CLAHE <span id="lk-ct-v">8</span> <span class="pa-note">(plus = plus local)</span></label>
+        <input type="range" id="lk-ct" min="2" max="32" step="1" value="8">
+      </fieldset>
       <div class="actions">
         <button class="btn" id="lk-live">▶ Live</button>
         <label style="font-size:.78rem"><input type="checkbox" id="lk-recser"> + SER</label>

@@ -23,6 +23,7 @@ import numpy as np
 
 from backend.capture.ser import SerReader
 from backend.modes.lucky_stack.engine import LuckyStackRawEngine, StackResult
+from backend.processing.color import clahe_u8, gray_world_gains, saturate_u8
 from backend.processing.stretch import StretchParams, stretch_u8
 from backend.processing.wavelets import apply_wavelets
 
@@ -59,6 +60,15 @@ class LuckyStackController:
         self.wavelet_denoise = 0.0
         # Étirement d'affichage propre au planétaire (aperçu + PNG, FITS brut)
         self.stretch = StretchParams()
+        # Balance des blancs du stack (gains R/B sur le linéaire, aperçu +
+        # PNG ; FITS brut). Le RAW n'en a aucune : sans elle tout tire au vert.
+        self.wb_r = 1.0
+        self.wb_b = 1.0
+        self.wb_auto = True         # recalculée sur l'objet à chaque stack
+        # Saturation et contraste local CLAHE, après l'étirement (aperçu + PNG)
+        self.saturation = 1.0
+        self.clahe_clip = 0.0       # 0 = désactivé
+        self.clahe_tiles = 8
 
     # ── Live ─────────────────────────────────────────────────────────────
     def start_live(self, camera, restack_interval_s: float = 5.0,
@@ -194,6 +204,8 @@ class LuckyStackController:
             log.exception("Stack Lucky interrompu")
 
     def _publish(self, result) -> None:
+        if self.wb_auto:
+            self.wb_r, self.wb_b = gray_world_gains(result.rgb)
         jpeg = jpeg_of(self._display_u8(result.rgb))
         with self._lock:
             self.last_result = result
@@ -224,8 +236,12 @@ class LuckyStackController:
                 "batches": e.cum_batches, "cum_frames": e.cum_frames}
 
     def _display_u8(self, rgb: np.ndarray) -> np.ndarray:
-        """Stack linéaire → accentué (ondelettes) puis étiré, pour l'aperçu/PNG."""
-        return stretch_u8(apply_wavelets(rgb, self.wavelets, self.wavelet_denoise), self.stretch)
+        """Stack linéaire → accentué (ondelettes) → étiré → saturation →
+        CLAHE, pour l'aperçu/PNG."""
+        if self.wb_r != 1.0 or self.wb_b != 1.0:
+            rgb = rgb * np.float32([self.wb_r, 1.0, self.wb_b])
+        img8 = stretch_u8(apply_wavelets(rgb, self.wavelets, self.wavelet_denoise), self.stretch)
+        return clahe_u8(saturate_u8(img8, self.saturation), self.clahe_clip, self.clahe_tiles)
 
     def _redisplay(self) -> None:
         """Ré-affiche le dernier stack avec les réglages courants (sans le refaire)."""
@@ -245,6 +261,38 @@ class LuckyStackController:
             self.wavelet_denoise = float(denoise)
         self._redisplay()
         return {"wavelets": self.wavelets, "denoise": self.wavelet_denoise}
+
+    def set_color(self, saturation=None, clahe_clip=None, clahe_tiles=None) -> dict:
+        """Saturation / CLAHE, ré-affichage immédiat du dernier stack."""
+        if saturation is not None:
+            self.saturation = float(saturation)
+        if clahe_clip is not None:
+            self.clahe_clip = float(clahe_clip)
+        if clahe_tiles is not None:
+            self.clahe_tiles = int(clahe_tiles)
+        self._redisplay()
+        return self._color_status()
+
+    def set_wb(self, r=None, b=None, auto=None, once=False) -> dict:
+        """Gains R/B manuels (désactivent l'auto), auto à chaque stack, ou
+        calcul ponctuel sur le dernier stack — ré-affichage immédiat."""
+        if auto is not None:
+            self.wb_auto = bool(auto)
+        if r is not None or b is not None:
+            self.wb_auto = False
+            self.wb_r = float(r) if r is not None else self.wb_r
+            self.wb_b = float(b) if b is not None else self.wb_b
+        with self._lock:
+            result = self.last_result
+        if result is not None and (once or self.wb_auto):
+            self.wb_r, self.wb_b = gray_world_gains(result.rgb)
+        self._redisplay()
+        return self._color_status()
+
+    def _color_status(self) -> dict:
+        return {"saturation": self.saturation, "clahe_clip": self.clahe_clip,
+                "clahe_tiles": self.clahe_tiles, "wb_r": round(self.wb_r, 3),
+                "wb_b": round(self.wb_b, 3), "wb_auto": self.wb_auto}
 
     def set_stretch(self, **kwargs) -> dict:
         """Change l'étirement et ré-affiche tout de suite le dernier stack."""
@@ -288,6 +336,7 @@ class LuckyStackController:
             },
             "wavelets": self.wavelets, "wavelet_denoise": self.wavelet_denoise,
             "stretch": self.stretch.as_dict(),
+            "color": self._color_status(),
         }
 
     def release(self) -> None:

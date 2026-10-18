@@ -487,11 +487,57 @@ LK_WAV.forEach((id) => {
 
 const lkStretch = stretchPanel("lk", "lucky", "lucky-stack");
 
+// Saturation / CLAHE : envoi au relâchement, ré-affichage immédiat
+const LK_COLOR = { "lk-sat": ["saturation", 2], "lk-cl": ["clahe_clip", 1], "lk-ct": ["clahe_tiles", 0] };
+let lkColorSynced = false;
+// Balance des blancs : l'auto change les gains à chaque stack → affichés en
+// continu (sauf le curseur en cours de manipulation)
+function lkWBShow(c) {
+  if (!c) return;
+  $("lk-wb-auto").checked = c.wb_auto;
+  for (const [id, k] of [["lk-wbr", "wb_r"], ["lk-wbb", "wb_b"]]) {
+    if (document.activeElement === $(id)) continue;
+    $(id).value = c[k]; $(id + "-v").textContent = Number(c[k]).toFixed(2);
+  }
+}
+async function lkWB(body) {
+  const r = await api("/api/lucky/wb", { method: "POST", headers: { "Content-Type": "application/json" },
+                                         body: JSON.stringify(body) });
+  if (r.error || r.detail) { $("lk-status").textContent = "⚠ " + (r.error || "réglage refusé"); return; }
+  lkWBShow(r);
+  $("lucky-stack").src = "/api/lucky/stack.jpg?t=" + Date.now();
+}
+$("lk-wb-auto").addEventListener("change", () => lkWB({ auto: $("lk-wb-auto").checked }));
+$("lk-wb-once").addEventListener("click", () => lkWB({ once: true }));
+[["lk-wbr", "r"], ["lk-wbb", "b"]].forEach(([id, k]) => {
+  $(id).addEventListener("input", () => $(id + "-v").textContent = Number($(id).value).toFixed(2));
+  $(id).addEventListener("change", () => lkWB({ [k]: parseFloat($(id).value) }));
+});
+function lkColorShow(c) {
+  for (const [id, [k, dec]] of Object.entries(LK_COLOR)) {
+    if (c[k] === undefined) continue;
+    $(id).value = c[k]; $(id + "-v").textContent = Number(c[k]).toFixed(dec);
+  }
+}
+for (const [id, [k, dec]] of Object.entries(LK_COLOR)) {
+  $(id).addEventListener("input", () => $(id + "-v").textContent = Number($(id).value).toFixed(dec));
+  $(id).addEventListener("change", async () => {
+    const r = await api("/api/lucky/color", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ [k]: parseFloat($(id).value) }),
+    });
+    if (r.error || r.detail) $("lk-status").textContent = "⚠ " + (r.error || "réglage refusé");
+    else $("lucky-stack").src = "/api/lucky/stack.jpg?t=" + Date.now();
+  });
+}
+
 async function luckyRefresh() {
   if (!$("view-lucky").classList.contains("active")) return;
   try {
     const s = await api("/api/lucky/status");
     lkStretch.sync(s.stretch);
+    if (!lkColorSynced && s.color) { lkColorShow(s.color); lkColorSynced = true; }
+    lkWBShow(s.color);
     const p = s.progress || {};
     let txt = `${s.mode || "arrêté"} — ${p.ingested || 0}` + (p.total ? "/" + p.total : "") + ` frames, ${p.stacks || 0} stacks`;
     const pc = s.pool_cfg;
