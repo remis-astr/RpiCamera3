@@ -27,8 +27,10 @@ from backend.api.routes_minicam import router as minicam_router
 from backend.api.routes_recording import router as recording_router
 from backend.api.routes_polar import router as polar_router
 from backend.api.routes_preview import router as preview_router, start_preview_loop, stop_preview_loop
-from backend.api.routes_raw_stream import router as raw_router
 from backend.api.routes_static import router as static_router
+from backend.multicam.control import router as mc_control_router
+from backend.multicam.pages import router as mc_pages_router
+from backend.multicam.raw_stream import router as mc_raw_router
 
 log = logging.getLogger(__name__)
 
@@ -48,7 +50,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.raw_clients = 0
     app.state.guide_hold_until = 0.0
 
-    camera = CameraController(cfg["camera"]["sensor"], cfg["camera"]["raw_mode"])
+    camera = CameraController(cfg["camera"]["sensor"], cfg["camera"]["raw_mode"],
+                              gain=cfg["camera"]["default_gain"],
+                              exposure_us=int(cfg["camera"]["default_exposure_ms"] * 1000))
     app.state.camera = camera
     app.state.camera_error = None
     try:
@@ -105,7 +109,10 @@ def create_app() -> FastAPI:
     app.include_router(galaxy_router)
     app.include_router(collimation_router)
     app.include_router(polar_router)
-    app.include_router(raw_router)
+    # Mode distant « navigateur » : pages Multicam + leurs canaux
+    app.include_router(mc_raw_router)
+    app.include_router(mc_control_router)
+    app.include_router(mc_pages_router)
     app.mount("/static", StaticFiles(directory=str(WEB_DIR / "static")), name="static")
     return app
 

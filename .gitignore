@@ -3,3 +3,4 @@ __pycache__/
 *.pyc
 backend/halide/build/
 backend/halide/generated/
+*.key

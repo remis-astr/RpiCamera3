@@ -27,7 +27,11 @@ _DEFAULTS: dict[str, Any] = {
     # cadence capteur. "native" reste réservé aux captures ponctuelles.
     "camera": {"sensor": "imx585", "default_gain": 1.0, "default_exposure_ms": 100.0, "raw_mode": "1080p_bin"},
     "network": {"usb_ip": "192.168.7.3", "usb_prefix": 24},
-    "api": {"host": "0.0.0.0", "port": 8000, "ws_deflate": False},
+    # ws_deflate=false : pas de permessage-deflate (goulot du flux /ws/raw).
+    # https_port : 0 = HTTP seul ; 8443 = HTTPS en plus (WebGPU des pages
+    # Multicam sur téléphone), certificats créés par tools/rpicamera3-tls-setup.
+    "api": {"host": "0.0.0.0", "port": 8000, "ws_deflate": False,
+            "https_port": 0, "tls_dir": "/etc/rpicamera3/tls"},
     # Racine du stockage local (photos/vidéos/stacks/sessions). Sur le Pi 5,
     # ~ est déjà sur NVMe → débit RAW12 OK. Voir backend/storage.py pour
     # l'arborescence. Chemin absolu pour pointer un autre disque si besoin.

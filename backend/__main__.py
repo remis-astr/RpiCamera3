@@ -1,18 +1,68 @@
 from __future__ import annotations
 
+import asyncio
+import inspect
+import logging
+from pathlib import Path
+
 import uvicorn
 
 from backend.config import load_config
 
+log = logging.getLogger("rpicamera3")
+
+
+def _ws_opts(cfg) -> dict:
+    """permessage-deflate (négocié d'office par les navigateurs) compresse
+    chaque image du flux /ws/raw en zlib, en Python : vrai goulot du flux
+    (constaté chez Multicam, et ici : RAW16 plein champ 1 img/s). La
+    compression utile est zstd, choisie par le client. Option absente des
+    uvicorn anciens : ne la passer que si elle existe."""
+    if "ws_per_message_deflate" in inspect.signature(uvicorn.Config).parameters:
+        return {"ws_per_message_deflate": bool(cfg["api"].get("ws_deflate", False))}
+    return {}
+
+
+def _tls_files(cfg) -> tuple[Path, Path] | None:
+    """Certificat/clé si [api] https_port est réglé et que
+    tools/rpicamera3-tls-setup les a créés ; None = HTTP seul."""
+    port = int(cfg["api"].get("https_port", 0) or 0)
+    if not port:
+        return None
+    tls_dir = Path(cfg["api"].get("tls_dir", "/etc/rpicamera3/tls"))
+    cert, key = tls_dir / "server.crt", tls_dir / "server.key"
+    if not (cert.is_file() and key.is_file()):
+        log.warning("https_port=%d mais %s / %s absents — lancer tools/rpicamera3-tls-setup ; HTTP seul",
+                    port, cert, key)
+        return None
+    return cert, key
+
+
+async def _serve_http_and_https(cfg, cert: Path, key: Path) -> None:
+    """HTTP + HTTPS dans le même processus, sur la même application (une
+    seule caméra). Les navigateurs n'exposent WebGPU que sur une page sûre :
+    sans HTTPS, les pages Multicam calculent sur le processeur du téléphone.
+    Le Pi 5 a l'AES matériel : pas besoin de forcer ChaCha20 comme Multicam
+    sur Pi Zero. Le cycle de vie (ouverture caméra) ne tourne que côté HTTP."""
+    from backend.api.app import app
+
+    host = cfg["api"]["host"]
+    http = uvicorn.Server(uvicorn.Config(app, host=host, port=cfg["api"]["port"], **_ws_opts(cfg)))
+    https = uvicorn.Server(uvicorn.Config(
+        app, host=host, port=int(cfg["api"]["https_port"]), lifespan="off",
+        ssl_certfile=str(cert), ssl_keyfile=str(key), **_ws_opts(cfg)))
+    log.info("HTTPS actif sur le port %s (%s)", cfg["api"]["https_port"], cert)
+    await asyncio.gather(http.serve(), https.serve())
+
 
 def main() -> None:
     cfg = load_config()
-    uvicorn.run(
-        "backend.api.app:app",
-        host=cfg["api"]["host"],
-        port=cfg["api"]["port"],
-        reload=False,
-    )
+    tls = _tls_files(cfg)
+    if tls:
+        asyncio.run(_serve_http_and_https(cfg, *tls))
+    else:
+        uvicorn.run("backend.api.app:app", host=cfg["api"]["host"], port=cfg["api"]["port"],
+                    reload=False, **_ws_opts(cfg))
 
 
 if __name__ == "__main__":

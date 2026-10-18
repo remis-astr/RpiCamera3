@@ -125,6 +125,26 @@ côté UI, verrouillage et placement manuel des cercles). Galaxy est un post-tra
 filtre de structure sur le stack Live en cours ou sur une image de la galerie,
 réglable à chaud (thread qui ne retraite qu'au changement), comparaison avant/après.
 
+## Deux modes distants
+
+- **Traitement sur le Pi 5** : les onglets de Rpicamera3 (Halide côté Pi, le
+  navigateur ne reçoit que des résultats).
+- **Traitement dans le navigateur** : les pages Multicam (Live/Lucky Stack
+  WebGPU ou CPU), copiées telles quelles dans `web/multicam/`
+  (`tools/sync_multicam_web.sh`), servies sous `/mc/` (bouton « Navigateur »).
+  Rpicamera3 expose leurs canaux au protocole Multicam (`backend/multicam/`) :
+  `/ws/raw` (crédits, présélection, ROI, 8/16 bits, zstd), `/ws/control`,
+  `/system/health|time|name`. Sur Pi 5 le RAW sort déjà dépaqueté du PiSP :
+  le 16 bits n'est qu'un recadrage. Mesuré en local (pose 2 ms, 1080p_bin) :
+  RAW16 plein champ 25 i/s (106 Mo/s), RAW8 38 i/s, ROI 640×480 50 i/s
+  (cadence capteur), présélection sans image sautée ; en HTTPS 21,5 i/s
+  plein champ. Le Wi-Fi sera le vrai plafond.
+- **HTTPS** (WebGPU exige une page sûre hors localhost) : `[api] https_port =
+  8443` + `sudo tools/rpicamera3-tls-setup [--ca DIR]` (`--ca` = reprendre
+  l'autorité de la Multicam, déjà approuvée par vos appareils) ; certificat à
+  installer depuis `http://<ip>:8000/ca.crt`.
+- Comparaison des deux traitements sur les mêmes fichiers : à faire.
+
 ## Infrastructure faite
 
 - **Acquisition de base** : Photo (PNG+FITS), Vidéo (RAW12→SER avec

@@ -34,6 +34,7 @@ header h1 { font-size: 0.95rem; margin: 0; white-space: nowrap; }
 }
 .tab.active { background: var(--accent); color: #000; }
 .mode-tab { color: var(--dim); }
+#mc-link { text-decoration: none; flex: 0 0 auto; }
 #night-toggle {
   background: #000; border: 1px solid #333; border-radius: 0.3rem;
   font-size: 1.1rem; padding: 0.3rem 0.5rem; cursor: pointer;

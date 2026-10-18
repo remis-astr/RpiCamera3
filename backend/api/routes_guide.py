@@ -8,7 +8,8 @@ infra SANS changement côté M8S, on expose exactement le même contrat :
 
 - GET /guide/frame : RAW empaqueté brut (jamais dépaqueté côté serveur),
   métadonnées dans des en-têtes HTTP, corps = octets bruts.
-- WS /ws/control : set_exposure / set_gain (jamais via /guide/frame).
+- Réglages de pose : par /ws/control (backend/multicam/control.py, protocole
+  Multicam), jamais via /guide/frame.
 
 Effet de bord requis : toute requête sur /guide/frame met en pause la
 boucle de preview JPEG pendant GUIDE_HOLD_S secondes, pour ne pas voler de
@@ -18,7 +19,7 @@ from __future__ import annotations
 
 import time
 
-from fastapi import APIRouter, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Request, Response
 
 router = APIRouter()
 
@@ -53,20 +54,3 @@ async def guide_frame(request: Request) -> Response:
 def guide_hold_active(request: Request) -> bool:
     until = getattr(request.app.state, "guide_hold_until", 0.0)
     return time.monotonic() < until
-
-
-@router.websocket("/ws/control")
-async def ws_control(websocket: WebSocket) -> None:
-    await websocket.accept()
-    camera = websocket.app.state.camera
-    try:
-        while True:
-            msg = await websocket.receive_json()
-            action = msg.get("action")
-            if action == "set_exposure":
-                camera.set_exposure_us(int(msg["exposure_us"]))
-            elif action == "set_gain":
-                camera.set_gain(float(msg["gain"]))
-            await websocket.send_json({"ok": True, "action": action})
-    except WebSocketDisconnect:
-        pass
