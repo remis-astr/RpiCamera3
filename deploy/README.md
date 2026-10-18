@@ -80,12 +80,24 @@ systemctl --user enable rpicamera3.service
 
 Splash : `tools/splash/rpicamera3_splash.py`, lancé par
 `deploy/home/admin/.config/systemd/user/sinok-splash.service` (nom historique).
-Pour qu'une invite du trousseau GNOME ouverte au démarrage passe derrière lui,
-ajouter dans `~/.config/labwc/rc.xml`, juste avant `</openbox_config>` (puis
-`kill -HUP $(pgrep -x labwc)`) :
+Règles labwc à ajouter dans `~/.config/labwc/rc.xml`, juste avant
+`</openbox_config>` (puis `kill -HUP $(pgrep -x labwc)`) :
+
+- le splash toujours au premier plan, pour qu'une invite du trousseau GNOME
+  ouverte au démarrage passe derrière lui ;
+- l'interface (fenêtre d'application Chromium, identifiant
+  `chrome-127.0.0.1…`) envoyée sur l'écran 7" (HDMI-A-1), sans bordure, puis
+  en plein écran — même quand un second écran est branché : labwc ouvre
+  sinon les fenêtres sur l'écran où se trouve la souris, et ne déplace pas
+  une fenêtre déjà en plein écran (d'où `--app` et pas `--kiosk`).
 
 ```xml
-<windowRules><windowRule identifier="rpicamera3-splash"><action name="ToggleAlwaysOnTop"/></windowRule></windowRules>
+<windowRules>
+  <windowRule identifier="rpicamera3-splash"><action name="ToggleAlwaysOnTop"/></windowRule>
+  <windowRule identifier="chrome-127.0.0.1*" serverDecoration="no">
+    <action name="MoveToOutput" output="HDMI-A-1"/><action name="ToggleFullscreen"/>
+  </windowRule>
+</windowRules>
 ```
 
 ## Config applicative

@@ -14,15 +14,23 @@ from backend.config import load_config
 log = logging.getLogger("rpicamera3")
 
 
-def _ws_opts(cfg) -> dict:
-    """permessage-deflate (négocié d'office par les navigateurs) compresse
-    chaque image du flux /ws/raw en zlib, en Python : vrai goulot du flux
-    (constaté chez Multicam, et ici : RAW16 plein champ 1 img/s). La
-    compression utile est zstd, choisie par le client. Option absente des
-    uvicorn anciens : ne la passer que si elle existe."""
-    if "ws_per_message_deflate" in inspect.signature(uvicorn.Config).parameters:
-        return {"ws_per_message_deflate": bool(cfg["api"].get("ws_deflate", False))}
-    return {}
+def _server_opts(cfg) -> dict:
+    """Options uvicorn, passées seulement si la version installée les a.
+
+    - permessage-deflate (négocié d'office par les navigateurs) compresse
+      chaque image du flux /ws/raw en zlib, en Python : vrai goulot du flux
+      (constaté chez Multicam, et ici : RAW16 plein champ 1 img/s). La
+      compression utile est zstd, choisie par le client.
+    - Arrêt : un flux d'aperçu MJPEG ou /ws/raw ouvert par un navigateur ne
+      se ferme jamais de lui-même ; sans délai, uvicorn l'attendait et
+      systemd ne tuait le service qu'au bout de 90 s."""
+    params = inspect.signature(uvicorn.Config).parameters
+    opts = {}
+    if "ws_per_message_deflate" in params:
+        opts["ws_per_message_deflate"] = bool(cfg["api"].get("ws_deflate", False))
+    if "timeout_graceful_shutdown" in params:
+        opts["timeout_graceful_shutdown"] = 3
+    return opts
 
 
 def _tls_files(cfg) -> tuple[Path, Path] | None:
@@ -49,10 +57,10 @@ async def _serve_http_and_https(cfg, cert: Path, key: Path) -> None:
     from backend.api.app import app
 
     host = cfg["api"]["host"]
-    http = uvicorn.Server(uvicorn.Config(app, host=host, port=cfg["api"]["port"], **_ws_opts(cfg)))
+    http = uvicorn.Server(uvicorn.Config(app, host=host, port=cfg["api"]["port"], **_server_opts(cfg)))
     https = uvicorn.Server(uvicorn.Config(
         app, host=host, port=int(cfg["api"]["https_port"]), lifespan="off",
-        ssl_certfile=str(cert), ssl_keyfile=str(key), **_ws_opts(cfg)))
+        ssl_certfile=str(cert), ssl_keyfile=str(key), **_server_opts(cfg)))
     log.info("HTTPS actif sur le port %s (%s)", cfg["api"]["https_port"], cert)
     await asyncio.gather(http.serve(), https.serve())
 
@@ -84,7 +92,7 @@ def main() -> None:
         asyncio.run(_serve_http_and_https(cfg, *tls))
     else:
         uvicorn.run("backend.api.app:app", host=cfg["api"]["host"], port=cfg["api"]["port"],
-                    reload=False, **_ws_opts(cfg))
+                    reload=False, **_server_opts(cfg))
 
 
 if __name__ == "__main__":

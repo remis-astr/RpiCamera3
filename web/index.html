@@ -22,6 +22,7 @@
   </nav>
   <button class="tab" data-view="network" id="tab-network" title="Réseau : Wi-Fi maison ou point d'accès terrain">📶</button>
   <a id="mc-link" class="tab" href="/mc/" title="Pages Multicam : empilement dans le navigateur (WebGPU), flux RAW du Pi 5">Navigateur ↗</a>
+  <button id="layout-toggle" title="Disposition : mobile ou bureau">📱</button>
   <button id="night-toggle" title="Mode nuit">🌙</button>
 </header>
 
@@ -510,6 +511,20 @@
     </aside>
   </section>
   <!-- Vue Réseau : bascule local (Wi-Fi maison) ↔ distant (point d'accès) -->
+  <!-- Mode distant (écran du Pi) : interface locale au repos, adresses où se connecter -->
+  <section class="view" id="view-remote">
+    <div class="rm-col">
+      <div class="ctrl">
+        <p class="net-big">Mode distant</p>
+        <p class="pa-note">L'interface locale est au repos (plus d'aperçu ni de calcul pour l'écran) : le Pi se consacre aux appareils connectés. Ouvrir une de ces adresses sur un PC, une tablette ou un téléphone du même réseau.</p>
+        <p class="pa-note" id="rm-net"></p>
+      </div>
+      <div id="rm-list" class="rm-list"></div>
+      <p class="pa-note" id="rm-https"></p>
+      <button class="btn pa-main" id="rm-exit">Revenir à l'interface locale</button>
+    </div>
+  </section>
+
   <section class="view" id="view-network">
     <div class="net-col">
       <div class="ctrl">
@@ -558,6 +573,7 @@
 </div>
 
 <p id="status"></p>
+<script src="/static/gpu_check.js"></script>
 <script src="/static/viewer.js"></script>
 <script src="/static/app.js"></script>
 </body>

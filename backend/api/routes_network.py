@@ -124,9 +124,70 @@ def _do_switch(mode: str, profile: str | None, band: str | None) -> None:
         log.info("Bascule réseau → %s : %s", mode, _last_switch)
 
 
+def _is_local(request: Request) -> bool:
+    """Requête de l'écran du Pi lui-même (kiosk), pas d'un appareil du réseau."""
+    return bool(request.client and request.client.host in ("127.0.0.1", "::1"))
+
+
+def _hotspot_credentials() -> tuple[str, str] | None:
+    """(nom, mot de passe) du point d'accès, lus dans son profil NetworkManager."""
+    r = _nm("-s", "-g", "802-11-wireless.ssid,802-11-wireless-security.psk",
+            "connection", "show", AP_PROFILE, timeout=10.0)
+    lines = r.stdout.strip().splitlines()   # un champ par ligne
+    return (lines[0], lines[1]) if r.returncode == 0 and len(lines) == 2 else None
+
+
 @router.get("")
-async def status() -> JSONResponse:
-    return JSONResponse(network_status())
+async def status(request: Request) -> JSONResponse:
+    st = network_status()
+    # Mot de passe du point d'accès : seulement pour l'écran du Pi
+    if st["hotspot"] and _is_local(request):
+        cred = _hotspot_credentials()
+        if cred:
+            st["hotspot"]["psk"] = cred[1]
+    return JSONResponse(st)
+
+
+@router.get("/remote")
+async def remote(request: Request) -> JSONResponse:
+    """Adresses auxquelles se connecter depuis un autre appareil — affichées
+    par le « mode distant » de l'écran local, avec un QR code par adresse.
+    HTTPS seulement s'il est réellement servi (même condition que
+    backend/__main__.py) : sans lui, pas de WebGPU dans les pages Multicam."""
+    import socket
+    from pathlib import Path
+
+    import segno
+
+    from backend.config import load_config
+
+    api = load_config()["api"]
+    https_port = int(api.get("https_port", 0) or 0)
+    tls = Path(api.get("tls_dir", "/etc/rpicamera3/tls"))
+    if https_port and not ((tls / "server.crt").is_file() and (tls / "server.key").is_file()):
+        https_port = 0
+    net = network_status()
+    hosts = [(lbl, ip) for lbl, ip in (("Wi-Fi", net["wlan0_ip"]), ("Ethernet", net["eth0_ip"])) if ip]
+    hosts.append(("Nom réseau", socket.gethostname() + ".local"))
+    out = []
+    for label, host in hosts:
+        ui = f"http://{host}:{api['port']}/"
+        mc = f"https://{host}:{https_port}/mc/" if https_port else f"http://{host}:{api['port']}/mc/"
+        out.append({"label": label, "host": host, "ui": ui, "mc": mc,
+                    "qr": segno.make(ui, error="m").svg_inline(scale=4, border=2, dark="#000", light="#fff", omitsize=True)})
+    # Accès au point d'accès (nom, mot de passe, QR code Wi-Fi à scanner) :
+    # seulement pour l'écran du Pi lui-même, pas pour un appareil du réseau.
+    hotspot = None
+    cred = _hotspot_credentials() if _is_local(request) else None
+    if cred:
+        ssid, psk = cred
+        esc = lambda v: re.sub(r'([\\;,:"])', r"\\\1", v)   # échappement du format WIFI:
+        hotspot = {"ssid": ssid, "psk": psk,
+                   "qr": segno.make(f"WIFI:T:WPA;S:{esc(ssid)};P:{esc(psk)};;", error="m")
+                              .svg_inline(scale=4, border=2, dark="#000", light="#fff", omitsize=True)}
+    return JSONResponse({"addresses": out, "https": bool(https_port), "network": net,
+                         "hotspot": hotspot,
+                         "raw_clients": getattr(request.app.state, "raw_clients", 0)})
 
 
 class ModeBody(BaseModel):

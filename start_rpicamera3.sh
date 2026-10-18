@@ -1,19 +1,22 @@
 #!/bin/bash
-# Lancement local de Rpicamera3 : backend FastAPI + UI en plein écran kiosk.
+# Lancement local de Rpicamera3 : backend FastAPI + UI en plein écran.
 # Mode distant : rien à faire ici, le même serveur est déjà joignable sur le
 # réseau (host 0.0.0.0) — un navigateur distant ouvre la même page.
 set -e
 
 cd "$(dirname "$0")"
 
+# L'UI s'ouvre en Wayland natif : attendre le socket du compositeur (au boot
+# le service démarre avant que la session ait exporté WAYLAND_DISPLAY).
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
 echo "[Rpicamera3] Attente du système graphique..."
 for i in $(seq 1 60); do
-    if [ -n "$DISPLAY" ] || [ -S /tmp/.X11-unix/X0 ]; then
+    if [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; then
         break
     fi
     sleep 1
 done
-export DISPLAY="${DISPLAY:-:0}"
 
 echo "[Rpicamera3] Démarrage du backend..."
 .venv/bin/python -m backend >> /home/admin/rpicamera3.log 2>&1 &
@@ -29,17 +32,20 @@ for i in $(seq 1 60); do
     sleep 1
 done
 
-echo "[Rpicamera3] Ouverture de l'UI en kiosk..."
+# Fenêtre d'application Wayland, pas --kiosk : en kiosk, Chromium est en
+# plein écran dès l'ouverture et labwc le laisse sur l'écran où est la
+# souris (l'écran HDMI 2 quand il est branché). La règle labwc sur son
+# identifiant (chrome-127.0.0.1*, voir deploy/README.md) l'envoie sur
+# l'écran 7" (HDMI-A-1), sans bordure, puis le passe en plein écran.
+echo "[Rpicamera3] Ouverture de l'UI en plein écran..."
 chromium \
-    --kiosk \
-    --window-size=1024,600 \
-    --window-position=0,0 \
+    --app=http://127.0.0.1:8000/ \
+    --ozone-platform=wayland \
     --disable-session-crashed-bubble \
     --disable-infobars \
     --noerrdialogs \
     --password-store=basic \
     --check-for-update-interval=31536000 \
-    http://127.0.0.1:8000/ \
     >> /home/admin/rpicamera3.log 2>&1 &
 CHROMIUM_PID=$!
 

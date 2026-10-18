@@ -14,6 +14,11 @@ function showView(view) {
   if (view === "collim") collimRefresh(true);
   if (view === "polar") polarOpen();
   if (view === "network") networkRefresh(true);
+  if (view === "remote") remoteRefresh();
+  // L'aperçu MJPEG ne tourne que sur l'onglet Capture (le mode distant
+  // surtout doit le couper : le Pi n'encode plus de JPEG pour l'écran)
+  if (view === "capture") { if (!$("preview").getAttribute("src")) $("preview").src = "/preview.mjpeg?t=" + Date.now(); }
+  else if (view === "remote") $("preview").removeAttribute("src");
 }
 
 document.querySelectorAll(".tab").forEach((tab) => {
@@ -1104,7 +1109,8 @@ async function networkRefresh(fill) {
     $("net-detail").textContent = `wlan0 ${n.wlan0_ip || "sans IP"} · eth0 ${n.eth0_ip || "débranché"}` +
       (n.mode === "hotspot" ? ` · ${n.clients.length} appareil(s) connecté(s)` : "");
     $("net-ap").textContent = n.hotspot
-      ? `Réseau « ${n.hotspot.ssid} », adresse http://192.168.4.1:${location.port || 80}/`
+      ? `Réseau « ${n.hotspot.ssid} »` + (n.hotspot.psk ? `, mot de passe « ${n.hotspot.psk} »` : "") +
+        `, adresse http://192.168.4.1:${location.port || 80}/`
       : "Profil absent : lancer rpicamera3-net-init (voir deploy/README.md)";
     // bande : celle du profil tant que l'utilisateur n'en a pas choisi une
     if (n.hotspot && !document.querySelector('input[name="net-band"]:checked'))
@@ -1170,3 +1176,79 @@ attachViewer("gx-wrap", "gx-image");
 attachViewer("cl-wrap", "cl-image", { dblclick: false });   // le placement manuel utilise les clics
 attachViewer("pa-wrap", "pa-image", { hist: false });
 attachViewer("minicam-finder-wrap", "minicam-finder", { focus: true });
+
+// ── Mode distant (écran du Pi) ──────────────────────────────────────────
+// Sur l'écran local, les pages Multicam n'ont pas d'intérêt (le Pi
+// calculerait pour son propre navigateur) : le bouton « Navigateur » y
+// devient « Mode distant » — interface au repos + adresses à ouvrir ailleurs.
+const ON_PI = ["127.0.0.1", "localhost", "::1"].includes(location.hostname);
+if (ON_PI) {
+  const link = $("mc-link");
+  // …/#remote : ouvre directement en mode distant
+  if (location.hash === "#remote") setTimeout(() => link.click(), 0);
+  link.textContent = "Mode distant";
+  link.title = "Mettre l'écran local au repos et afficher les adresses où se connecter";
+  link.addEventListener("click", (e) => {
+    e.preventDefault();
+    document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
+    showView("remote");
+    link.classList.add("active");
+  });
+}
+// À distance : le bouton dit d'avance si les pages Multicam calculeront sur
+// GPU ou sur le processeur de cet appareil (et pourquoi, au survol / appui).
+if (!ON_PI) rc3GpuCheck().then((r) => {
+  const link = $("mc-link");
+  link.textContent = "Navigateur ↗ " + (r.gpu ? "⚡GPU" : "🐢CPU");
+  link.title = (r.gpu ? "Pages Multicam : calcul GPU — " : "Pages Multicam : calcul sur le processeur — ") + r.why;
+});
+$("rm-exit").addEventListener("click", () => {
+  showView("capture");
+  document.querySelector('.tab[data-view="capture"]').classList.add("active");
+});
+async function remoteRefresh() {
+  if (!$("view-remote").classList.contains("active")) return;
+  try {
+    const r = await api("/api/network/remote");
+    $("rm-list").innerHTML = "";
+    const h = r.hotspot;   // point d'accès en premier : c'est lui qu'on rejoint sur le terrain
+    if (h) $("rm-list").insertAdjacentHTML("beforeend", `<div class="rm-addr">${h.qr}<div><label>Point d'accès du Pi (scanner pour rejoindre)</label>` +
+      `<div class="rm-url">${h.ssid}</div><p class="pa-note">Mot de passe : <b>${h.psk}</b></p></div></div>`);
+    for (const a of r.addresses) {
+      const box = document.createElement("div");
+      box.className = "rm-addr";
+      box.innerHTML = `${a.qr}<div><label>${a.label}</label><div class="rm-url">${a.ui}</div>` +
+        `<p class="pa-note">Pages Multicam : ${a.mc}</p></div>`;
+      $("rm-list").appendChild(box);
+    }
+    const n = r.network;
+    let net = n.mode === "hotspot" ? `Point d'accès « ${n.hotspot ? n.hotspot.ssid : "?"} » (${n.hotspot ? n.hotspot.band_label : ""}), ${n.clients.length} appareil(s) connecté(s)`
+      : n.mode === "client" ? `Wi-Fi « ${n.ssid || n.connection} »` : "Wi-Fi coupé";
+    net += ` · flux RAW en cours : ${r.raw_clients}`;
+    $("rm-net").textContent = net;
+    $("rm-https").textContent = r.https ? "HTTPS actif : les pages Multicam calculent en WebGPU sur l'appareil distant."
+      : "⚠ HTTPS non configuré (tools/rpicamera3-tls-setup) : les pages Multicam calculeront sur le processeur de l'appareil distant, sans WebGPU.";
+  } catch (e) {}
+}
+setInterval(remoteRefresh, 5000);
+
+// ── Disposition bureau / mobile ─────────────────────────────────────────
+// Automatique selon la largeur (téléphone en portrait), ou choix forcé par
+// le bouton, mémorisé sur cet appareil. L'écran 7" du Pi reste en bureau.
+const mqNarrow = matchMedia("(max-width: 760px)");
+const layoutPref = () => { try { return localStorage.getItem("layout") || "auto"; } catch (e) { return "auto"; } };
+function applyLayout() {
+  const pref = layoutPref();
+  const mobile = !ON_PI && (pref === "mobile" || (pref === "auto" && mqNarrow.matches));
+  document.body.classList.toggle("mobile", mobile);
+  $("layout-toggle").textContent = mobile ? "🖥" : "📱";
+  $("layout-toggle").title = mobile ? "Passer en disposition bureau" : "Passer en disposition mobile";
+}
+$("layout-toggle").hidden = ON_PI;
+$("layout-toggle").addEventListener("click", () => {
+  const next = document.body.classList.contains("mobile") ? "desktop" : "mobile";
+  try { localStorage.setItem("layout", next); } catch (e) {}
+  applyLayout();
+});
+mqNarrow.addEventListener("change", applyLayout);
+applyLayout();

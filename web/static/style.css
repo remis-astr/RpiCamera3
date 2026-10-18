@@ -101,11 +101,32 @@ main { flex: 1 1 auto; min-height: 0; position: relative; }
 
 #status { flex: 0 0 auto; margin: 0; padding: 0.2rem 0.6rem; font-size: 0.72rem; color: var(--dim); background: var(--panel); }
 
-/* Téléphone : préview en haut, contrôles dessous */
-@media (max-width: 760px) {
-  #view-capture { flex-direction: column; }
-  .controls { flex: 0 0 auto; flex-direction: row; flex-wrap: wrap; }
-  .preview-col { flex: 1 1 40vh; }
+/* Mode mobile (body.mobile) : automatique sous 760 px de large, ou forcé
+   par le bouton 📱/🖥 de l'en-tête. Image en haut, qui reste visible
+   (sticky) pendant qu'on fait défiler les réglages dessous ; onglets sur
+   leur propre ligne. */
+body.mobile header { flex-wrap: wrap; row-gap: 0.3rem; }
+body.mobile header h1 { display: none; }
+body.mobile #tabs { order: 2; flex: 1 0 100%; }
+body.mobile .view.active { flex-direction: column; overflow-y: auto; }
+body.mobile .preview-col {
+  flex: 0 0 auto; height: 40vh; position: sticky; top: 0; z-index: 2;
+  background: var(--bg, #000);
+}
+body.mobile .controls { flex: 0 0 auto; overflow: visible; }
+/* Ligne d'état du mode (images reçues, empilées…) : juste sous l'image et
+   toujours visible, au lieu d'être en bas des réglages */
+body.mobile #lk-status, body.mobile #ls-status, body.mobile #jsk-status,
+body.mobile #gx-status, body.mobile #cl-status {
+  order: -1; position: sticky; top: 40vh; z-index: 1; margin: 0;
+  padding: 0.35rem 0.5rem; background: var(--panel); border-radius: 0.3rem;
+  font-size: 0.82rem; color: var(--accent);
+}
+body.mobile .ctrl input[type=range] { height: 2.6rem; }
+body.mobile .btn { padding: 0.6rem 0.8rem; }
+#layout-toggle {
+  background: #000; border: 1px solid #333; border-radius: 0.3rem;
+  font-size: 1.1rem; padding: 0.3rem 0.5rem; cursor: pointer;
 }
 
 /* Collimation : image + overlay SVG superposés, même cadrage (contain) */
@@ -252,6 +273,16 @@ body.night .vw-focus { background: rgba(10,0,0,0.88); border-color: #400; }
   .vw-zoom { width: 84px; height: 84px; }
   .vw-score { font-size: 1.2rem; }
 }
+
+/* Mode distant (écran du Pi) : toute la largeur, adresses en grille (tient
+   sur l'écran 7" 1024×600), défilement si besoin */
+#view-remote { overflow-y: auto; }
+.rm-col { width: 100%; display: flex; flex-direction: column; gap: 0.5rem; }
+.rm-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 0.5rem; }
+.rm-addr { background: var(--panel); border-radius: 0.4rem; padding: 0.5rem; display: flex; gap: 0.6rem; align-items: center; min-width: 0; }
+.rm-addr svg { width: 112px; height: 112px; border-radius: 0.3rem; flex: none; }
+.rm-addr .rm-url { font-size: 1rem; color: var(--accent); font-family: monospace; word-break: break-all; }
+.rm-addr .pa-note { padding-left: 0; word-break: break-all; }
 
 /* Mode capteur : tracé de la zone de crop sur l'aperçu */
 #preview-wrap { position: relative; }

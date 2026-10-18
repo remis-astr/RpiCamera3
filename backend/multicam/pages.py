@@ -23,6 +23,30 @@ MC_DIR = Path(__file__).resolve().parent.parent.parent / "web" / "multicam"
 _TEXT_EXTS = {".html", ".js", ".css"}
 _HIDE_NAV = ('<style>/* Rpicamera3 : pages Multicam sans routes ici */'
              'a[href$="guidage.html"],a[href$="photos_gallery.html"]{display:none!important}</style>')
+# Badge « calcul GPU / processeur », en tête de la zone d'image (au-dessus
+# du bandeau de Multicam) : Multicam ne signale que l'échec du WebGPU
+# (#gpu-warn) ; le badge dit aussi quand le GPU est actif, et suit ce
+# bandeau, qui reflète la décision réelle de la page.
+_GPU_BADGE = (
+    # le badge remplace le bandeau de Multicam, qui couvrait l'image sur
+    # téléphone (raison au toucher du badge) ; statistiques plus lisibles
+    '<style>#gpu-warn{display:none!important}'
+    '@media (max-width:760px){.stats{font-size:13px!important}}</style>'
+    '<script src="/static/gpu_check.js"></script><script>'
+    'addEventListener("DOMContentLoaded",async()=>{'
+    'const b=document.createElement("div"),zone=document.querySelector(".view-banner");'
+    'b.style.cssText="display:inline-block;margin-bottom:6px;padding:4px 10px;border-radius:12px;'
+    'font:12px system-ui,sans-serif;color:#000;opacity:.85;cursor:help;'
+    '"+(zone?"":"position:fixed;left:8px;top:8px;z-index:9999");'
+    'zone?zone.prepend(b):document.body.appendChild(b);'
+    'const r=await rc3GpuCheck();'
+    'const show=(gpu,why)=>{b.textContent=gpu?"⚡ Calcul GPU (WebGPU)":"🐢 Calcul processeur";'
+    'b.style.background=gpu?"#7c7":"#fa4";b.title=why;b.onclick=()=>alert(why);};'
+    'show(r.gpu,r.why);'
+    'const w=document.getElementById("gpu-warn");'
+    'if(w)new MutationObserver(()=>{if(!w.classList.contains("hidden"))show(false,'
+    'r.gpu?(document.getElementById("gpu-reason")||{}).textContent||"WebGPU refusé par la page":r.why);})'
+    '.observe(w,{attributes:true,attributeFilter:["class"]});});</script>')
 
 
 @router.get("/mc")
@@ -44,7 +68,7 @@ async def mc_file(path: str) -> Response:
         return FileResponse(target)
     text = target.read_text(encoding="utf-8").replace("/static/", "/mc/")
     if target.suffix == ".html":
-        text = text.replace("</head>", _HIDE_NAV + "</head>", 1)
+        text = text.replace("</head>", _HIDE_NAV + _GPU_BADGE + "</head>", 1)
     media = mimetypes.guess_type(target.name)[0] or "text/plain"
     if target.suffix == ".js":
         media = "text/javascript"
