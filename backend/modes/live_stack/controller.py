@@ -149,15 +149,17 @@ class LiveStackController:
         self._thread.start()
 
     def _live_loop(self, camera) -> None:
+        stop = self._stop   # signal propre à CETTE exécution (voir _reset)
         try:
-            while not self._stop.is_set():
+            while not stop.is_set():
                 arr, _meta = camera.capture_raw_array()
                 state = self.engine.add_frame(arr)
                 self._update(state)
         except Exception:
             log.exception("Boucle Live Stack interrompue")
         finally:
-            self.mode = None
+            if self._thread is threading.current_thread():
+                self.mode = None
 
     # ── Rejeu ────────────────────────────────────────────────────────────
     def start_replay(self, path: str, bl_scale: float | None = None) -> None:
@@ -181,12 +183,13 @@ class LiveStackController:
         self._thread.start()
 
     def _replay_loop(self, path: Path) -> None:
+        stop = self._stop   # signal propre à CETTE exécution (voir _reset)
         try:
             if path.suffix.lower() == ".ser":
                 with SerReader(path) as r:
                     self.progress["total"] = r.n_frames
                     for i in range(r.n_frames):
-                        if self._stop.is_set():
+                        if stop.is_set():
                             break
                         frame = r.frame(i)
                         state = (self.engine.add_rgb(frame.astype(np.float32)) if frame.ndim == 3
@@ -196,7 +199,7 @@ class LiveStackController:
                 files = pose_files(path)
                 self.progress["total"] = len(files)
                 for f in files:
-                    if self._stop.is_set():
+                    if stop.is_set():
                         break
                     data = read_pose(f)
                     if data.ndim == 2:   # mono/Bayer → traité comme RAW
@@ -207,7 +210,8 @@ class LiveStackController:
         except Exception:
             log.exception("Rejeu Live Stack interrompu")
         finally:
-            self.mode = None
+            if self._thread is threading.current_thread():
+                self.mode = None
 
     # ── Affichage + état ─────────────────────────────────────────────────
     def _update(self, state) -> None:
@@ -280,10 +284,11 @@ class LiveStackController:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=10.0)
-        self.mode = None
+        # Thread encore occupé (stack long) : la reprise attend sa fin
+        self.mode = "stopping" if self._thread is not None and self._thread.is_alive() else None
 
     def _reset(self) -> None:
-        self._stop.clear()
+        self._stop = threading.Event()
         self.engine.reset()
         self.last_jpeg = None
         self.last_rgb = None

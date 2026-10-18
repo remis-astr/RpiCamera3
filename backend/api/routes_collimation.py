@@ -7,6 +7,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from backend.api.routes_preview import get_preview_jpeg
 from backend.api.routes_files import resolve_ref
 from backend.modes.collimation.controller import CollimationController
 
@@ -21,7 +22,7 @@ def _controller(request: Request) -> CollimationController:
     if ctrl is None:
         app = request.app
         ctrl = CollimationController(
-            jpeg_getter=lambda: getattr(app.state, "last_preview_jpeg", None))
+            jpeg_getter=lambda: get_preview_jpeg(app))
         app.state.collimation = ctrl
     return ctrl
 

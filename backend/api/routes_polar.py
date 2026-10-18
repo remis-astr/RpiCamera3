@@ -7,6 +7,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from backend.api.routes_preview import get_preview_jpeg
 from backend.modes.minicam.polar_controller import PolarController
 
 router = APIRouter(prefix="/api/polar")
@@ -36,7 +37,7 @@ def _controller(request: Request) -> PolarController:
         ctrl = PolarController(
             app.state.storage.base / "polar.json",
             minicam_url_getter=lambda: _minicam_source(app),
-            preview_getter=lambda: getattr(app.state, "last_preview_jpeg", None),
+            preview_getter=lambda: get_preview_jpeg(app),
             camera_binned_getter=_binned)
         app.state.polar = ctrl
     return ctrl

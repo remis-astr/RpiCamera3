@@ -84,8 +84,9 @@ class JSKController:
         self._thread.start()
 
     def _live_loop(self, camera) -> None:
+        stop = self._stop   # signal propre à CETTE exécution (voir _reset)
         try:
-            while not self._stop.is_set():
+            while not stop.is_set():
                 arr, meta = camera.capture_raw_array()
                 self._last_meta = meta
                 self.processor.add_raw_frame((arr >> self._shift).astype(np.uint16) if self._shift else arr)
@@ -101,7 +102,8 @@ class JSKController:
             log.exception("Boucle JSK interrompue")
         finally:
             self._close_writer()
-            self.mode = None
+            if self._thread is threading.current_thread():
+                self.mode = None
 
     # ── Rejeu/rendu SER → MP4 traité ─────────────────────────────────────
     def start_replay(self, ser_path: str, fps: float = 25.0) -> None:
@@ -116,6 +118,7 @@ class JSKController:
         self._thread.start()
 
     def _replay_loop(self, ser_path: str) -> None:
+        stop = self._stop   # signal propre à CETTE exécution (voir _reset)
         try:
             with SerReader(ser_path) as r:
                 self.progress["total"] = r.n_frames
@@ -126,7 +129,7 @@ class JSKController:
                 # caméra livre du MSB-justifié 16-bit.)
                 up = max(0, 12 - r.header.bit_depth)
                 for i in range(r.n_frames):
-                    if self._stop.is_set():
+                    if stop.is_set():
                         break
                     frame = r.frame(i)
                     if frame.ndim == 3:   # SER couleur : pas d'entrée RAW pour JSK
@@ -143,7 +146,8 @@ class JSKController:
             log.exception("Rejeu JSK interrompu")
         finally:
             self._close_writer()
-            self.mode = None
+            if self._thread is threading.current_thread():
+                self.mode = None
 
     # ── Écriture vidéo + aperçu ──────────────────────────────────────────
     def set_recording(self, on: bool) -> None:
@@ -209,10 +213,11 @@ class JSKController:
         if self._thread is not None:
             self._thread.join(timeout=10.0)
         self._close_writer()
-        self.mode = None
+        # Thread encore occupé (stack long) : la reprise attend sa fin
+        self.mode = "stopping" if self._thread is not None and self._thread.is_alive() else None
 
     def _reset(self) -> None:
-        self._stop.clear()
+        self._stop = threading.Event()
         self.processor.clear_buffer()
         self._close_writer()
         self.last_jpeg = None

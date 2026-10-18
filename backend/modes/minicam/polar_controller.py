@@ -160,7 +160,16 @@ class PolarController:
     def _grab(self) -> np.ndarray:
         """Image à résoudre (BGR uint8) depuis la source choisie."""
         if self.settings["source"] == "camera":
-            jpeg = self._preview_getter() if self._preview_getter else None
+            # La preview ne capture que si on la demande : le 1er appel la
+            # réveille, l'image d'avant peut dater de plusieurs minutes →
+            # on attend une image fraîche avant de résoudre.
+            old = self._preview_getter() if self._preview_getter else None
+            jpeg = old
+            for _ in range(30):
+                time.sleep(0.1)
+                jpeg = self._preview_getter()
+                if jpeg is not None and jpeg is not old:
+                    break
             if jpeg is None:
                 raise RuntimeError("pas d'image de la caméra principale")
         else:

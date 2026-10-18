@@ -82,9 +82,11 @@ class LuckyStackController:
         self._thread.start()
 
     def _live_loop(self, camera, restack_interval_s: float, record_ser: bool) -> None:
+        stop = self._stop   # signal propre à CETTE exécution (voir _reset)
         from backend.capture.ser import SerWriter
 
         last_stack = 0.0
+        stack_s = 0.0
         writer = None
         try:
             if record_ser:
@@ -96,21 +98,27 @@ class LuckyStackController:
                 writer = SerWriter(self.ser_path, w, h, bit_depth=bits,
                                    color_id=_BAYER_TO_COLOR_ID.get(mode.bayer, 8))
                 shift = max(0, 16 - bits)   # MSB-justifié → vraies valeurs (voir video.py)
-            while not self._stop.is_set():
+            while not stop.is_set():
                 arr, _meta = camera.capture_raw_array()
                 self.engine.add_frame(arr)
                 if writer is not None:
                     writer.add_frame((arr >> shift).astype(np.uint16) if shift else arr)
                 self.progress["ingested"] += 1
-                if self.engine.ready() and time.monotonic() - last_stack >= restack_interval_s:
+                # Restack au plus toutes les 2× la durée du dernier stack :
+                # un stack de 12 s (scène sans planète, milliers d'AP) toutes
+                # les 5 s tenait sinon le CPU à 100 % en continu.
+                if self.engine.ready() and time.monotonic() - last_stack >= max(restack_interval_s, 2 * stack_s):
+                    t0 = time.monotonic()
                     self._do_stack()
+                    stack_s = time.monotonic() - t0
                     last_stack = time.monotonic()
         except Exception:
             log.exception("Boucle Lucky live interrompue")
         finally:
             if writer is not None:
                 writer.close()
-            self.mode = None
+            if self._thread is threading.current_thread():
+                self.mode = None
 
     # ── Rejeu fichier SER ────────────────────────────────────────────────
     def start_replay(self, ser_path: str, bl_scale: float | None = None) -> None:
@@ -131,13 +139,14 @@ class LuckyStackController:
         self._thread.start()
 
     def _replay_loop(self, ser_path: str) -> None:
+        stop = self._stop   # signal propre à CETTE exécution (voir _reset)
         try:
             with SerReader(ser_path) as r:
                 self.progress["total"] = r.n_frames
                 # Échelle d'entrée : un SER 8-bit externe n'est pas pré-décalé
                 # (bl_scale=1), notre capteur 12-bit MSB-justifié l'est (×16).
                 for i in range(r.n_frames):
-                    if self._stop.is_set():
+                    if stop.is_set():
                         break
                     frame = r.frame(i)
                     if frame.ndim == 3:   # SER couleur déjà débayérisé (ex. Rpicamera2)
@@ -150,7 +159,8 @@ class LuckyStackController:
         except Exception:
             log.exception("Rejeu Lucky interrompu")
         finally:
-            self.mode = None
+            if self._thread is threading.current_thread():
+                self.mode = None
 
     # ── Stack + sauvegarde ───────────────────────────────────────────────
     def _do_stack(self) -> None:
@@ -226,10 +236,11 @@ class LuckyStackController:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=10.0)
-        self.mode = None
+        # Thread encore occupé (stack long) : la reprise attend sa fin
+        self.mode = "stopping" if self._thread is not None and self._thread.is_alive() else None
 
     def _reset(self) -> None:
-        self._stop.clear()
+        self._stop = threading.Event()
         self.engine.clear()
         self.last_result = None
         self.last_jpeg = None

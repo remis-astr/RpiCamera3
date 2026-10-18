@@ -259,20 +259,20 @@ class CameraController:
 
     def capture_preview_jpeg(self, quality: int = 80) -> bytes:
         """Snapshot JPEG du flux ISP "main" — utilisé par la preview live
-        de l'UI, jamais par le chemin /guide/frame (raw, non traité)."""
-        import io
-
-        from PIL import Image
+        de l'UI, jamais par le chemin /guide/frame (raw, non traité).
+        Encodage OpenCV : 18 ms contre 75 ms pour PIL en 1928×1090 (mesuré),
+        soit ~20 % d'un cœur au lieu de ~75 % à 10 i/s."""
+        import cv2
 
         if self._picam2 is None:
             raise RuntimeError("caméra non ouverte")
         array = self._picam2.capture_array("main")
-        # XBGR8888 = [R, G, B, X] en mémoire : déjà RGB pour PIL. (L'ancien
-        # [::-1] échangeait rouge et bleu dans toute la preview.)
-        image = Image.fromarray(array[:, :, :3])
-        buf = io.BytesIO()
-        image.save(buf, format="JPEG", quality=quality)
-        return buf.getvalue()
+        # XBGR8888 = [R, G, B, X] en mémoire (mesuré) → BGR pour OpenCV.
+        bgr = cv2.cvtColor(array, cv2.COLOR_RGBA2BGR)
+        ok, buf = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, int(quality)])
+        if not ok:
+            raise RuntimeError("encodage JPEG de la preview en échec")
+        return buf.tobytes()
 
     def close(self) -> None:
         if self._picam2 is not None:

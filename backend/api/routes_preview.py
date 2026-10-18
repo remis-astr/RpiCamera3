@@ -21,10 +21,23 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 
 PREVIEW_FPS = 10
+# La boucle ne capture que si quelqu'un regarde : flux MJPEG ouvert, ou
+# lecture via get_preview_jpeg() (Collimation, Polar) depuis moins de
+# PREVIEW_IDLE_S. Sinon 10 captures + encodages JPEG par seconde pour
+# personne (~75 % d'un cœur, mesuré fenêtre fermée).
+PREVIEW_IDLE_S = 5.0
+
+
+def get_preview_jpeg(app):
+    """Dernier JPEG de preview, en signalant qu'il est demandé (réveille la
+    boucle si elle dormait faute de spectateur)."""
+    app.state.preview_last_demand = time.monotonic()
+    return getattr(app.state, "last_preview_jpeg", None)
 
 
 def start_preview_loop(app) -> None:
     app.state.last_preview_jpeg = None
+    app.state.preview_last_demand = time.monotonic()
     stop_event = threading.Event()
     app.state.preview_stop_event = stop_event
     # Mise en pause : un mode qui consomme la caméra en continu (Lucky live,
@@ -40,6 +53,9 @@ def start_preview_loop(app) -> None:
         while not stop_event.is_set():
             if pause_event.is_set():
                 time.sleep(0.2)
+                continue
+            if time.monotonic() - app.state.preview_last_demand > PREVIEW_IDLE_S:
+                time.sleep(0.2)   # personne ne regarde : pas de capture
                 continue
             t0 = time.monotonic()
             try:
@@ -81,7 +97,7 @@ async def preview_mjpeg(request: Request) -> StreamingResponse:
     async def generate():
         period = 1.0 / PREVIEW_FPS
         while True:
-            jpeg = request.app.state.last_preview_jpeg
+            jpeg = get_preview_jpeg(request.app)
             if jpeg is not None:
                 yield (
                     f"--{boundary}\r\n"
