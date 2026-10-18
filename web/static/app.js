@@ -4,33 +4,22 @@ const $ = (id) => document.getElementById(id);
 const api = (path, opts) => fetch(path, opts).then((r) => r.json());
 
 // ── Navigation par onglets ──────────────────────────────────────────────
-const MODE_INFO = {
-  lucky:  ["Lucky Stack RAW", "Moteur prêt (score pyrDown + alignement NCC multi-points + stacking Halide, validé sur Jupiter réel). UI dédiée à venir — pilotage live et réglages fins."],
-  live:   ["Live Stack", "Moteur prêt (alignement sur étoiles + empilement incrémental mean/kappa-sigma Halide). UI dédiée à venir."],
-  jsk:    ["JSK Live", "Moteur prêt (HDR single-frame + débruitage, chemin Halide). UI dédiée à venir."],
-  collim: ["Collimation", "Moteur prêt (détection de cercles concentriques Newton + score). UI dédiée à venir."],
-};
-
-function showView(view, mode) {
+function showView(view) {
   document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
   document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
   $("view-" + view).classList.add("active");
-  if (view === "modes" && mode) {
-    const [title, note] = MODE_INFO[mode] || ["Mode", ""];
-    $("mode-title").textContent = title;
-    $("mode-note").textContent = note;
-  }
   if (view === "gallery") loadGallery();
   if (view === "lucky") loadSerFiles("lk-serfile");
   if (view === "live") loadSerFiles("ls-serfile");
   if (view === "jsk") loadSerFiles("jsk-serfile");
   if (view === "galaxy") { loadGalaxyFiles(); galaxySync(); }
+  if (view === "collim") { loadCollimFiles(); collimRefresh(true); }
 }
 
 document.querySelectorAll(".tab").forEach((tab) => {
   tab.addEventListener("click", () => {
-    tab.classList.add("active");
-    showView(tab.dataset.view, tab.dataset.mode);
+    showView(tab.dataset.view);
+    tab.classList.add("active");   // après showView, qui retire l'état actif
   });
 });
 
@@ -359,6 +348,197 @@ async function galaxyRefresh() {
   } catch (e) {}
 }
 setInterval(galaxyRefresh, 1000);
+
+// ── Collimation (fonctionnelle) ────────────────────────────────────────
+// Les cercles arrivent en coordonnées de l'image analysée ; l'overlay SVG a
+// le même viewBox et le même cadrage "contain" que l'image → superposition
+// exacte quelle que soit la taille d'écran.
+const CL_COLORS = { focuser: "rgb(0,255,0)", secondary: "rgb(0,255,255)", primary: "rgb(255,255,0)", camera: "rgb(255,80,80)" };
+const SVGNS = "http://www.w3.org/2000/svg";
+let clState = null;
+let clBuilt = false;
+
+async function collimPost(path, body) {
+  const r = await api("/api/collim/" + path, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}),
+  });
+  if (r.error) $("cl-status").textContent = "⚠ " + r.error;
+  return r;
+}
+function clCircleCfg(name, cfg) { return collimPost("config", { circles: { [name]: cfg } }); }
+
+// Lignes de réglage par cercle (construites une fois depuis l'état serveur)
+function buildCollimRows(s) {
+  const box = $("cl-circles");
+  box.innerHTML = "";
+  $("cl-msel").innerHTML = "";
+  for (const name of s.order) {
+    const c = s.circles[name];
+    const row = document.createElement("div");
+    row.className = "cl-row";
+    row.innerHTML = `
+      <div class="cl-head">
+        <input type="checkbox" data-en="${name}">
+        <span class="sw" style="background:${CL_COLORS[name]}"></span>
+        <span class="nm">${c.label}</span>
+        <span class="ecc" id="cl-ecc-${name}"></span>
+        <button data-lock="${name}" title="Verrouiller la position">Fixer</button>
+      </div>
+      <div class="cl-rng">
+        <span id="cl-rv-${name}"></span>
+        <input type="range" min="1" max="49" step="1" data-min="${name}">
+        <input type="range" min="2" max="50" step="1" data-max="${name}">
+      </div>`;
+    box.appendChild(row);
+    const o = document.createElement("option");
+    o.value = name; o.textContent = c.label;
+    $("cl-msel").appendChild(o);
+  }
+  box.querySelectorAll("[data-en]").forEach((el) => el.addEventListener("change", () =>
+    clCircleCfg(el.dataset.en, { enabled: el.checked })));
+  box.querySelectorAll("[data-lock]").forEach((el) => el.addEventListener("click", () =>
+    collimPost("lock", { name: el.dataset.lock, locked: !el.classList.contains("on") })));
+  const rangeLabel = (name) => {
+    const mn = box.querySelector(`[data-min="${name}"]`).value, mx = box.querySelector(`[data-max="${name}"]`).value;
+    $("cl-rv-" + name).textContent = `${mn}–${mx}%`;
+  };
+  box.querySelectorAll("[data-min],[data-max]").forEach((el) => {
+    const name = el.dataset.min || el.dataset.max;
+    el.addEventListener("input", () => rangeLabel(name));
+    el.addEventListener("change", () => clCircleCfg(name, {
+      min_pct: parseInt(box.querySelector(`[data-min="${name}"]`).value),
+      max_pct: parseInt(box.querySelector(`[data-max="${name}"]`).value),
+    }));
+  });
+  for (const name of s.order) {
+    box.querySelector(`[data-min="${name}"]`).value = s.circles[name].min_pct;
+    box.querySelector(`[data-max="${name}"]`).value = s.circles[name].max_pct;
+    rangeLabel(name);
+  }
+  $("cl-sens").value = s.sensitivity; $("cl-sens-v").textContent = s.sensitivity;
+  $("cl-int").value = s.detect_interval; $("cl-int-v").textContent = s.detect_interval;
+  clBuilt = true;
+}
+
+function drawCollimOverlay(s) {
+  const svg = $("cl-overlay");
+  svg.innerHTML = "";
+  if (!s.size) return;
+  const [w, h] = s.size;
+  svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+  const sw = Math.max(2, Math.round(Math.min(w, h) / 300));
+  const add = (tag, attrs) => {
+    const el = document.createElementNS(SVGNS, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    svg.appendChild(el); return el;
+  };
+  const foc = s.circles.focuser.circle;
+  for (const name of s.order) {
+    const c = s.circles[name];
+    if (!c.circle) continue;
+    const [cx, cy, r] = c.circle;
+    const col = CL_COLORS[name];
+    add("circle", { cx, cy, r, fill: "none", stroke: col, "stroke-width": sw,
+      "stroke-dasharray": c.locked ? `${sw * 4} ${sw * 3}` : "none" });
+    add("circle", { cx, cy, r: sw * 2, fill: col });
+    if (foc && name !== "focuser") add("line", { x1: foc[0], y1: foc[1], x2: cx, y2: cy, stroke: col, "stroke-width": sw });
+  }
+  if (foc) {   // réticule au centre du porte-oculaire
+    const L = foc[2] * 0.15;
+    add("line", { x1: foc[0] - L, y1: foc[1], x2: foc[0] + L, y2: foc[1], stroke: "#fff", "stroke-width": sw / 2, opacity: 0.6 });
+    add("line", { x1: foc[0], y1: foc[1] - L, x2: foc[0], y2: foc[1] + L, stroke: "#fff", "stroke-width": sw / 2, opacity: 0.6 });
+  }
+}
+
+async function collimRefresh(force) {
+  if (!$("view-collim").classList.contains("active")) return;
+  try {
+    const s = await api("/api/collim/status");
+    clState = s;
+    if (!clBuilt || force) buildCollimRows(s);
+    const box = $("cl-circles");
+    for (const name of s.order) {
+      const c = s.circles[name];
+      box.querySelector(`[data-en="${name}"]`).checked = c.enabled;
+      box.querySelector(`[data-lock="${name}"]`).classList.toggle("on", c.locked);
+      $("cl-ecc-" + name).textContent = c.circle ? (c.ecc_px != null ? `${c.ecc_px}px` : "✓") : (c.enabled ? "…" : "");
+    }
+    $("cl-score").textContent = s.score == null ? "—" : s.score;
+    $("cl-status").textContent = s.active
+      ? `${s.source === "live" ? "● " : ""}${s.source_name} · ${s.frames} images · détection ${s.detect_ms} ms`
+      : "arrêté";
+    drawCollimOverlay(s);
+  } catch (e) {}
+}
+setInterval(collimRefresh, 500);
+
+$("cl-live").addEventListener("click", async () => {
+  await collimPost("live");
+  $("cl-image").src = "/preview.mjpeg";
+  collimRefresh();
+});
+$("cl-stop").addEventListener("click", () => collimPost("stop"));
+$("cl-load").addEventListener("click", async () => {
+  const rel = $("cl-file").value;
+  if (!rel) { $("cl-status").textContent = "Choisir une photo"; return; }
+  const r = await collimPost("file", { rel });
+  if (!r.error) $("cl-image").src = "/api/gallery/file?rel=" + encodeURIComponent(rel);
+});
+[["cl-sens", "sensitivity"], ["cl-int", "detect_interval"]].forEach(([id, key]) => {
+  $(id).addEventListener("input", () => $(id + "-v").textContent = $(id).value);
+  $(id).addEventListener("change", () => collimPost("config", { [key]: parseInt($(id).value) }));
+});
+
+// Placement manuel : toucher l'image place le centre du cercle choisi,
+// le curseur règle son rayon (en % de min(l,h), comme les plages).
+$("cl-manual").addEventListener("change", () => $("cl-overlay").classList.toggle("manual", $("cl-manual").checked));
+$("cl-msel").addEventListener("change", () => {
+  const c = clState && clState.circles[$("cl-msel").value];
+  if (c && c.circle && clState.size) {
+    const pct = (c.circle[2] / Math.min(...clState.size)) * 100;
+    $("cl-mr").value = pct.toFixed(1); $("cl-mr-v").textContent = pct.toFixed(1);
+  }
+});
+function clPlace(cx, cy) {
+  if (!clState || !clState.size) return;
+  const r = (parseFloat($("cl-mr").value) / 100) * Math.min(...clState.size);
+  collimPost("place", { name: $("cl-msel").value, cx, cy, r }).then(() => collimRefresh());
+}
+$("cl-overlay").addEventListener("pointerdown", (e) => {
+  if (!$("cl-manual").checked || !clState || !clState.size) return;
+  const svg = $("cl-overlay");
+  const pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY;
+  const p = pt.matrixTransform(svg.getScreenCTM().inverse());
+  clPlace(p.x, p.y);
+});
+$("cl-mr").addEventListener("input", () => $("cl-mr-v").textContent = $("cl-mr").value);
+$("cl-mr").addEventListener("change", () => {
+  const c = clState && clState.circles[$("cl-msel").value];
+  if (c && c.circle) clPlace(c.circle[0], c.circle[1]);
+});
+
+// Gain / exposition (mêmes routes que l'onglet Capture)
+$("cl-gain").addEventListener("input", (e) => {
+  const v = parseFloat(e.target.value); $("cl-gain-v").textContent = v.toFixed(1); sendGain(v);
+});
+$("cl-exp").addEventListener("input", (e) => {
+  const v = parseFloat(e.target.value); $("cl-exp-v").textContent = v; sendExp(v);
+});
+
+async function loadCollimFiles() {
+  const sel = $("cl-file");
+  const cur = sel.value;
+  sel.innerHTML = '<option value="">— photo de la galerie —</option>';
+  try {
+    const d = await api("/api/gallery/list/photos");
+    for (const it of d.items.filter((i) => ["png", "jpg", "jpeg"].includes(i.type))) {
+      const o = document.createElement("option");
+      o.value = it.rel; o.textContent = `${it.name} (${it.size_mb} Mo)`;
+      sel.appendChild(o);
+    }
+  } catch (e) {}
+  sel.value = cur;
+}
 
 // ── MiniCam : finder inline + lien ──────────────────────────────────────
 let minicamTimer = null;

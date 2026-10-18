@@ -17,7 +17,7 @@
     <button class="tab mode-tab" data-view="live">Live</button>
     <button class="tab mode-tab" data-view="jsk">JSK</button>
     <button class="tab mode-tab" data-view="galaxy">Galaxy</button>
-    <button class="tab mode-tab" data-view="modes" data-mode="collim">Collim</button>
+    <button class="tab mode-tab" data-view="collim">Collim</button>
   </nav>
   <button id="night-toggle" title="Mode nuit">🌙</button>
 </header>
@@ -241,13 +241,49 @@
     </aside>
   </section>
 
-  <!-- Vue Modes (moteurs prêts, UI dédiée à venir) -->
-  <section class="view" id="view-modes">
-    <div class="mode-placeholder">
-      <h2 id="mode-title">Mode</h2>
-      <p id="mode-note"></p>
-      <img id="mode-preview" src="/preview.mjpeg" alt="preview">
+  <!-- Vue Collimation (fonctionnelle) -->
+  <section class="view" id="view-collim">
+    <div class="preview-col">
+      <div id="cl-wrap">
+        <img id="cl-image" alt="Collimation">
+        <svg id="cl-overlay" preserveAspectRatio="xMidYMid meet"></svg>
+      </div>
     </div>
+    <aside class="controls">
+      <div class="ctrl cl-score">
+        <span>Score</span><strong id="cl-score">—</strong>
+      </div>
+      <fieldset class="rec">
+        <legend>Source</legend>
+        <div class="actions">
+          <button class="btn" id="cl-live">▶ Preview caméra</button>
+          <button class="btn stop" id="cl-stop">■ Stop</button>
+        </div>
+        <select id="cl-file"><option value="">— photo de la galerie —</option></select>
+        <button class="btn" id="cl-load">Analyser</button>
+      </fieldset>
+      <div class="ctrl" id="cl-circles"></div>
+      <div class="ctrl">
+        <label>Sensibilité <span id="cl-sens-v">5</span></label>
+        <input type="range" id="cl-sens" min="1" max="10" step="1" value="5">
+        <label>Détection toutes les <span id="cl-int-v">4</span> images</label>
+        <input type="range" id="cl-int" min="1" max="10" step="1" value="4">
+      </div>
+      <fieldset class="rec">
+        <legend>Placement manuel</legend>
+        <label><input type="checkbox" id="cl-manual"> Toucher l'image place le cercle :</label>
+        <select id="cl-msel"></select>
+        <label>Rayon <span id="cl-mr-v">20</span> %</label>
+        <input type="range" id="cl-mr" min="1" max="50" step="0.5" value="20">
+      </fieldset>
+      <div class="ctrl">
+        <label>Gain <span id="cl-gain-v">1.0</span></label>
+        <input type="range" id="cl-gain" min="1" max="64" step="0.1" value="1.0">
+        <label>Exposition <span id="cl-exp-v">20</span> ms</label>
+        <input type="range" id="cl-exp" min="1" max="1000" step="1" value="20">
+      </div>
+      <p id="cl-status"></p>
+    </aside>
   </section>
 </main>
 

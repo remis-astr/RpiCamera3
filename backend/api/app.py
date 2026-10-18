@@ -14,6 +14,7 @@ from backend.camera.controller import CameraController
 from backend.config import load_config
 from backend.storage import Storage
 from backend.api.routes_capture import router as capture_router
+from backend.api.routes_collimation import router as collimation_router
 from backend.api.routes_control import router as control_router
 from backend.api.routes_guide import router as guide_router
 from backend.api.routes_galaxy import router as galaxy_router
@@ -66,6 +67,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     galaxy = getattr(app.state, "galaxy", None)
     if galaxy is not None:
         galaxy.shutdown()
+    collimation = getattr(app.state, "collimation", None)
+    if collimation is not None:
+        collimation.stop()
     camera.close()
 
 
@@ -95,6 +99,7 @@ def create_app() -> FastAPI:
     app.include_router(live_router)
     app.include_router(jsk_router)
     app.include_router(galaxy_router)
+    app.include_router(collimation_router)
     app.include_router(raw_router)
     app.mount("/static", StaticFiles(directory=str(WEB_DIR / "static")), name="static")
     return app
