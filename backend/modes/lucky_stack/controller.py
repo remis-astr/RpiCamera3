@@ -38,10 +38,11 @@ def jpeg_of(img8: np.ndarray) -> bytes:
 
 class LuckyStackController:
     def __init__(self, storage, bit_depth: int = 12, bl_scale: float = 16.0,
-                 search_radius: int = 16, buffer_size: int = 50):
+                 search_radius: int = 8, buffer_size: int = 50):
         self.storage = storage
         self._engine_kwargs = dict(bit_depth=bit_depth, bl_scale=bl_scale,
-                                   search_radius=search_radius, buffer_size=buffer_size)
+                                   search_radius=search_radius, buffer_size=buffer_size,
+                                   cumulative=False, keep_percent=20.0)
         self.engine = LuckyStackRawEngine(**self._engine_kwargs)
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
@@ -78,9 +79,9 @@ class LuckyStackController:
         stop = self._stop   # signal propre à CETTE exécution (voir _reset)
         from backend.capture.ser import SerWriter
 
-        last_stack = 0.0
-        stack_s = 0.0
         writer = None
+        ingest_done = threading.Event()
+        stacker = self._start_stacker(ingest_done, restack_interval_s)
         try:
             if record_ser:
                 mode = camera.current_raw_mode
@@ -97,19 +98,13 @@ class LuckyStackController:
                 if writer is not None:
                     writer.add_frame((arr >> shift).astype(np.uint16) if shift else arr)
                 self.progress["ingested"] += 1
-                # Restack au plus toutes les 2× la durée du dernier stack :
-                # un stack de 12 s (scène sans planète, milliers d'AP) toutes
-                # les 5 s tenait sinon le CPU à 100 % en continu.
-                if self.engine.ready() and time.monotonic() - last_stack >= max(restack_interval_s, 2 * stack_s):
-                    t0 = time.monotonic()
-                    self._do_stack()
-                    stack_s = time.monotonic() - t0
-                    last_stack = time.monotonic()
         except Exception:
             log.exception("Boucle Lucky live interrompue")
         finally:
             if writer is not None:
                 writer.close()
+            ingest_done.set()        # le fil de stack fait le stack final
+            stacker.join()
             if self._thread is threading.current_thread():
                 self.mode = None
 
@@ -133,6 +128,8 @@ class LuckyStackController:
 
     def _replay_loop(self, ser_path: str) -> None:
         stop = self._stop   # signal propre à CETTE exécution (voir _reset)
+        ingest_done = threading.Event()
+        stacker = self._start_stacker(ingest_done, 5.0)
         try:
             with SerReader(ser_path) as r:
                 self.progress["total"] = r.n_frames
@@ -141,28 +138,90 @@ class LuckyStackController:
                 for i in range(r.n_frames):
                     if stop.is_set():
                         break
+                    # Cumul : on attend que le lot complet soit empilé (un
+                    # fichier se lit plus vite qu'il ne s'empile, et chaque
+                    # lot doit garder sa taille)
+                    while self.engine.batch_ready() and not stop.is_set():
+                        time.sleep(0.005)
                     frame = r.frame(i)
                     if frame.ndim == 3:   # SER couleur déjà débayérisé (ex. Rpicamera2)
                         self.engine.add_rgb_frame(frame)
                     else:
                         self.engine.add_frame(frame.astype(np.uint16))
                     self.progress["ingested"] = i + 1
-            if self.engine.ready():
-                self._do_stack()
         except Exception:
             log.exception("Rejeu Lucky interrompu")
         finally:
+            ingest_done.set()
+            stacker.join()
             if self._thread is threading.current_thread():
                 self.mode = None
 
-    # ── Stack + sauvegarde ───────────────────────────────────────────────
-    def _do_stack(self) -> None:
-        result = self.engine.build_stack()
+    # ── Stack (fil dédié) + sauvegarde ───────────────────────────────────
+    def _start_stacker(self, ingest_done: threading.Event, restack_interval_s: float) -> threading.Thread:
+        t = threading.Thread(target=self._stack_loop, args=(ingest_done, restack_interval_s),
+                             daemon=True, name="lucky-stack")
+        t.start()
+        return t
+
+    def _stack_loop(self, ingest_done: threading.Event, restack_interval_s: float) -> None:
+        """Empile à côté de l'acquisition, qui ne s'arrête donc plus pendant
+        un stack (Halide et OpenCV relâchent le GIL). À la fin de
+        l'acquisition (Stop, fin du SER) : dernier stack, avec tout ce qui a
+        été reçu jusque-là."""
+        last_stack = 0.0
+        stack_s = 0.0
+        try:
+            while not ingest_done.is_set():
+                if self.engine.cumulative:
+                    if self.engine.batch_ready():
+                        self._do_flush()
+                        continue
+                # Élite : restack au plus toutes les 2× la durée du dernier
+                # stack (un stack de 12 s toutes les 5 s tenait le CPU à 100 %)
+                elif self.engine.ready() and time.monotonic() - last_stack >= max(restack_interval_s, 2 * stack_s):
+                    t0 = time.monotonic()
+                    self._do_stack()
+                    stack_s = time.monotonic() - t0
+                    last_stack = time.monotonic()
+                    continue
+                ingest_done.wait(0.05)
+            if self.engine.cumulative:
+                self._do_flush()      # lot partiel en cours
+            elif self.engine.ready():
+                self._do_stack()
+        except Exception:
+            log.exception("Stack Lucky interrompu")
+
+    def _publish(self, result) -> None:
         jpeg = jpeg_of(self._display_u8(result.rgb))
         with self._lock:
             self.last_result = result
             self.last_jpeg = jpeg
             self.progress["stacks"] += 1
+
+    def _do_stack(self) -> None:
+        self._publish(self.engine.build_stack())
+
+    def _do_flush(self) -> None:
+        result = self.engine.flush_batch()
+        if result is not None:
+            self._publish(result)
+
+    def set_pool(self, buffer_size: int, keep_percent: float | None = None) -> dict:
+        """Taille du pool (élite) ou du lot (cumul), aussi pendant le live."""
+        self._engine_kwargs["buffer_size"] = buffer_size
+        if keep_percent is not None:
+            self._engine_kwargs["keep_percent"] = keep_percent
+        self.engine.resize_pool(buffer_size, keep_percent)
+        return self._pool_status()
+
+    def _pool_status(self) -> dict:
+        e = self.engine
+        return {"method": "cumul" if e.cumulative else "elite", "capacity": e.buffer_size,
+                "requested": e.requested_buffer, "memory_capped": e.memory_capped,
+                "batch_size": e.batch_size, "keep_percent": e.keep_percent,
+                "batches": e.cum_batches, "cum_frames": e.cum_frames}
 
     def _display_u8(self, rgb: np.ndarray) -> np.ndarray:
         """Stack linéaire → accentué (ondelettes) puis étiré, pour l'aperçu/PNG."""
@@ -222,6 +281,7 @@ class LuckyStackController:
             "active": self.mode is not None,
             "progress": dict(self.progress),
             "pool": self.engine.pool_size,
+            "pool_cfg": self._pool_status(),
             "last": None if r is None else {
                 "n_frames": r.n_frames, "n_aps": r.n_aps,
                 "mean_quality": round(r.mean_quality, 3), "elapsed_ms": round(r.elapsed_ms),

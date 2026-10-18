@@ -24,18 +24,38 @@ def _controller(request: Request) -> LuckyStackController:
     return ctrl
 
 
-class StartLiveBody(BaseModel):
+class StackMethod(BaseModel):
+    # élite : pool des N meilleures de la session ; cumul : lots de N images
+    # dont on garde keep_percent %, ajoutés jusqu'à l'arrêt (voir engine.py)
+    cumulative: bool = False
+    keep_percent: float = Field(20.0, ge=1.0, le=100.0)
+
+
+class StartLiveBody(StackMethod):
     buffer_size: int = Field(50, ge=5, le=500)
-    search_radius: int = Field(16, ge=4, le=64)
+    search_radius: int = Field(8, ge=4, le=64)   # autour de la dérive (déjà compensée)
+    patch_size: int = Field(20, ge=8, le=64)     # taille des zones d'alignement (px demi-rés.)
     restack_interval_s: float = Field(5.0, gt=0)
     record_ser: bool = False               # enregistre aussi la session en SER
 
 
-class ReplayBody(BaseModel):
+class ReplayBody(StackMethod):
     rel: str                                 # chemin relatif (galerie) du SER
     bl_scale: float = 1.0                    # 1.0 = SER externe non décalé ; 16.0 = capteur
     buffer_size: int = Field(50, ge=5, le=500)
-    search_radius: int = Field(16, ge=4, le=64)
+    search_radius: int = Field(8, ge=4, le=64)   # autour de la dérive (déjà compensée)
+    patch_size: int = Field(20, ge=8, le=64)     # taille des zones d'alignement (px demi-rés.)
+
+
+class PoolBody(BaseModel):
+    buffer_size: int = Field(..., ge=5, le=500)
+    keep_percent: float | None = Field(None, ge=1.0, le=100.0)
+
+
+@router.post("/pool")
+async def pool(body: PoolBody, request: Request) -> JSONResponse:
+    """Taille du pool (élite) ou du lot (cumul), applicable pendant le live."""
+    return JSONResponse(_controller(request).set_pool(body.buffer_size, body.keep_percent))
 
 
 class WaveletsBody(BaseModel):
@@ -63,7 +83,9 @@ async def start_live(body: StartLiveBody, request: Request) -> JSONResponse:
     if ctrl.mode:
         return JSONResponse({"error": "déjà actif"}, status_code=409)
     release_others(request.app, "lucky")
-    ctrl._engine_kwargs.update(buffer_size=body.buffer_size, search_radius=body.search_radius)
+    ctrl._engine_kwargs.update(buffer_size=body.buffer_size, search_radius=body.search_radius,
+                               patch_size=body.patch_size,
+                               cumulative=body.cumulative, keep_percent=body.keep_percent)
     from backend.modes.lucky_stack.engine import LuckyStackRawEngine
     ctrl.engine = LuckyStackRawEngine(**ctrl._engine_kwargs)
     pause_preview(request.app)   # libère la caméra pour la capture Lucky continue
@@ -80,7 +102,9 @@ async def start_replay(body: ReplayBody, request: Request) -> JSONResponse:
     path = resolve_ref(request.app, body.rel)
     if path is None or path.suffix.lower() != ".ser":
         return JSONResponse({"error": "fichier SER introuvable"}, status_code=404)
-    ctrl._engine_kwargs.update(buffer_size=body.buffer_size, search_radius=body.search_radius)
+    ctrl._engine_kwargs.update(buffer_size=body.buffer_size, search_radius=body.search_radius,
+                               patch_size=body.patch_size,
+                               cumulative=body.cumulative, keep_percent=body.keep_percent)
     from backend.modes.lucky_stack.engine import LuckyStackRawEngine
     ctrl.engine = LuckyStackRawEngine(**ctrl._engine_kwargs)
     ctrl.start_replay(str(path), bl_scale=body.bl_scale)

@@ -136,12 +136,24 @@
     </div>
     <aside class="controls">
       <div class="ctrl">
-        <label>Buffer (meilleures frames) <span id="lk-buf-v">50</span></label>
-        <input type="range" id="lk-buffer" min="5" max="200" step="5" value="50">
+        <label>Méthode</label>
+        <select id="lk-method">
+          <option value="elite">Élite : les N meilleures de la session (planètes)</option>
+          <option value="cumul">Cumul continu : tout jusqu'à Stop (Lune, Soleil)</option>
+        </select>
+        <label id="lk-buf-l" style="margin-top:.4rem"><span id="lk-buf-t">Pool : N meilleures images</span> <span id="lk-buf-v">50</span></label>
+        <input type="range" id="lk-buffer" min="5" max="500" step="5" value="50">
+        <div id="lk-keep-box" hidden>
+          <label>Gardées par lot <span id="lk-keep-v">20</span> %</label>
+          <input type="range" id="lk-keep" min="5" max="100" step="5" value="20">
+        </div>
+        <p class="pa-note" id="lk-pool-info">Réglable aussi pendant le live.</p>
       </div>
       <div class="ctrl">
-        <label>Rayon de recherche <span id="lk-sr-v">16</span> px</label>
-        <input type="range" id="lk-sr" min="4" max="48" step="1" value="16">
+        <label>Zones d'alignement <span id="lk-ps-v">20</span> px <span class="pa-note">(plus grand = plus robuste et rapide, moins de détail local)</span></label>
+        <input type="range" id="lk-ps" min="12" max="64" step="4" value="20">
+        <label>Rayon de recherche <span id="lk-sr-v">8</span> px</label>
+        <input type="range" id="lk-sr" min="4" max="32" step="1" value="8">
       </div>
       <fieldset class="rec" id="lk-wav">
         <legend>Ondelettes (aperçu + PNG, FITS brut)</legend>

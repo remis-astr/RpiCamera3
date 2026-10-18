@@ -427,10 +427,28 @@ function stretchPanel(prefix, mode, imgId) {
 
 // ── Lucky Stack (mode de traitement, fonctionnel) ───────────────────────
 $("lk-buffer").addEventListener("input", (e) => $("lk-buf-v").textContent = e.target.value);
+$("lk-keep").addEventListener("input", (e) => $("lk-keep-v").textContent = e.target.value);
 $("lk-sr").addEventListener("input", (e) => $("lk-sr-v").textContent = e.target.value);
+$("lk-ps").addEventListener("input", (e) => $("lk-ps-v").textContent = e.target.value);
+// Élite : N meilleures de la session. Cumul : lots de N images dont on garde
+// K %, ajoutés les uns aux autres jusqu'à Stop.
+const lkCumul = () => $("lk-method").value === "cumul";
+function lkMethodVis() {
+  $("lk-keep-box").hidden = !lkCumul();
+  $("lk-buf-t").textContent = lkCumul() ? "Lot : images par lot" : "Pool : N meilleures images";
+}
+$("lk-method").addEventListener("change", lkMethodVis);
+lkMethodVis();
+// Taille du pool/lot : appliquée tout de suite, live en cours compris
+["lk-buffer", "lk-keep"].forEach((id) => $(id).addEventListener("change", () =>
+  api("/api/lucky/pool", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ buffer_size: parseInt($("lk-buffer").value),
+                           keep_percent: parseFloat($("lk-keep").value) }) })));
 
 function luckyParams() {
-  return { buffer_size: parseInt($("lk-buffer").value), search_radius: parseInt($("lk-sr").value) };
+  return { buffer_size: parseInt($("lk-buffer").value), search_radius: parseInt($("lk-sr").value),
+           patch_size: parseInt($("lk-ps").value),
+           cumulative: lkCumul(), keep_percent: parseFloat($("lk-keep").value) };
 }
 async function luckyPost(path, body) {
   const r = await api("/api/lucky/" + path, {
@@ -476,6 +494,12 @@ async function luckyRefresh() {
     lkStretch.sync(s.stretch);
     const p = s.progress || {};
     let txt = `${s.mode || "arrêté"} — ${p.ingested || 0}` + (p.total ? "/" + p.total : "") + ` frames, ${p.stacks || 0} stacks`;
+    const pc = s.pool_cfg;
+    if (pc) {
+      txt += pc.method === "cumul" ? ` · cumul ${pc.batches} lots, ${pc.cum_frames} images empilées (${pc.capacity}/lot de ${pc.batch_size})`
+                                   : ` · pool ${s.pool}/${pc.capacity}`;
+      if (pc.memory_capped) txt += ` ⚠ limité à ${pc.capacity} (mémoire)`;
+    }
     if (s.last) txt += ` · dernier: ${s.last.n_frames}f ${s.last.n_aps}AP q=${s.last.mean_quality} ${s.last.elapsed_ms}ms`;
     $("lk-status").textContent = txt;
     if (p.stacks > 0) $("lucky-stack").src = "/api/lucky/stack.jpg?t=" + Date.now();

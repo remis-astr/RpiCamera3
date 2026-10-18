@@ -4,7 +4,16 @@ Pipeline, par frame entrante :
   RAW u16 → BL subtract + G1 (Halide) → score netteté (Halide, pyrDown+Lap
   masqué) → pool des meilleures frames (min-heap, taille bornée)
 
-Au moment de produire un stack :
+Deux façons de remplir et d'empiler le pool :
+  - élite (défaut, planètes) : le pool garde les N meilleures images de toute
+    la session ; chaque stack les ré-empile (comme AutoStakkert sur une vidéo) ;
+  - cumul (Lune, Soleil, longues sessions) : par lot de N images, le pool garde
+    les K % meilleures, les empile, puis le stack du lot est recalé sur celui
+    du premier lot (corrélation de phase) et ajouté à une somme pondérée par
+    la netteté moyenne du lot — autant d'images que voulu, mémoire bornée,
+    jusqu'à l'arrêt (repris du mode « ring » de Rpicamera2, lucky_raw.py).
+
+Au moment de produire un stack (d'un pool ou d'un lot) :
   référence = meilleure frame du pool
   → grille d'AP sur G1 référence, filtrage par contraste
   → par frame du pool : alignement NCC multi-points (Halide) sur G1
@@ -107,7 +116,10 @@ class LuckyStackRawEngine:
                  min_ap_quality: float = 0.3,
                  bit_depth: int = 12,
                  bl_scale: float = 16.0,
-                 align_backend: str = "cv2") -> None:
+                 align_backend: str = "cv2",
+                 cumulative: bool = False,
+                 keep_percent: float = 20.0,
+                 max_ap_shift: float = 3.0) -> None:
         """`bit_depth` + `bl_scale` décrivent la source : notre capteur
         (12 bits, pré-décalé MSB ×16 par picamera2) = valeurs par défaut ;
         un SER externe non décalé = bit_depth réel du fichier + bl_scale=1.0
@@ -116,9 +128,21 @@ class LuckyStackRawEngine:
         référence au filtre de contraste des AP (ap_grid.filter_by_quality).
 
         `align_backend` : "cv2" (défaut, 2.5× plus rapide à qualité de stack
-        égale) ou "halide" — voir align.py."""
+        égale) ou "halide" — voir align.py.
+
+        `cumulative` : `buffer_size` devient la taille d'un lot, dont le pool
+        ne garde que `keep_percent` % (voir flush_batch)."""
         self.patch_size = patch_size
         self.search_radius = search_radius
+        # Écart max (px demi-résolution) d'un vecteur d'AP au déplacement
+        # médian de l'image : au-delà c'est un faux appariement, pas de la
+        # turbulence (0 = pas de rejet)
+        self.max_ap_shift = float(max_ap_shift)
+        self.cumulative = bool(cumulative)
+        self.keep_percent = float(keep_percent)
+        self.batch_size = int(buffer_size)
+        if self.cumulative:
+            buffer_size = max(2, round(buffer_size * self.keep_percent / 100.0))
         self.buffer_size = buffer_size
         self.min_ap_quality = min_ap_quality
         self.bl_scale = bl_scale
@@ -126,11 +150,14 @@ class LuckyStackRawEngine:
         self._q = 65535.0 / self.full_scale   # facteur de stockage uint16 du pool
         self.requested_buffer = buffer_size
         self.memory_capped = False            # pool réduit faute de mémoire
+        self._mem_cap: int | None = None      # plafond mémoire (fixé au 1er ajout)
         self._align = align.get_aligner(align_backend)
 
         self._lock = threading.Lock()
         self._heap: list[_PoolEntry] = []
         self._counter = 0
+        self._batch_seen = 0          # images vues dans le lot en cours (cumul)
+        self._reset_cumul()
         self._bl: tuple[float, float, float, float] | None = None
         self._bl_age = 0
 
@@ -154,6 +181,7 @@ class LuckyStackRawEngine:
         except (OSError, StopIteration):
             return
         cap = max(5, int(0.4 * avail / max(entry_bytes, 1)))
+        self._mem_cap = cap
         if self.buffer_size > cap:
             log.warning("[LuckyStackRaw] pool limité à %d images (%d demandées) : %.0f Mo disponibles",
                         cap, self.buffer_size, avail / 1e6)
@@ -181,6 +209,7 @@ class LuckyStackRawEngine:
             if self.tested == 0:
                 self._cap_to_memory(bayer_bl.size * 2 + g1.size * 2)
             self.tested += 1
+            self._batch_seen += 1
             if len(self._heap) >= self.buffer_size and score <= self._heap[0].score:
                 return score   # pas retenue : rien à stocker
             entry = _PoolEntry(score, self._counter, self._pack(bayer_bl), self._pack(g1),
@@ -218,6 +247,7 @@ class LuckyStackRawEngine:
             if self.tested == 0:
                 self._cap_to_memory(rgb.size * 2 + g1.size * 2)
             self.tested += 1
+            self._batch_seen += 1
             if len(self._heap) >= self.buffer_size and score <= self._heap[0].score:
                 return score
             entry = _PoolEntry(score, self._counter, None, self._pack(g1), disc_center(g1),
@@ -244,17 +274,127 @@ class LuckyStackRawEngine:
         with self._lock:
             self._heap.clear()
             self._counter = 0
+            self._batch_seen = 0
             self.tested = self.accepted = 0
+            self._reset_cumul()
+
+    def _reset_cumul(self) -> None:
+        self._cum_sum: np.ndarray | None = None   # somme pondérée des lots recalés
+        self._cum_weight = 0.0
+        self._cum_ref: np.ndarray | None = None   # plan vert du 1er lot (référence)
+        self._cum_window: np.ndarray | None = None
+        self.cum_frames = 0
+        self.cum_batches = 0
 
     # ── Production du stack ──────────────────────────────────────────────
 
     def build_stack(self, r_gain: float = 1.0, b_gain: float = 1.0) -> StackResult:
+        """Mode élite : empile tout le pool (sans le vider)."""
         t0 = time.perf_counter()
         with self._lock:
             entries = list(self._heap)
         if not entries:
             raise RuntimeError("pool vide — appeler add_frame() avant build_stack()")
+        acc, n_aps, quality = self._stack_entries(entries)
+        rgb = self._finish(acc, entries[0].rgb_q is not None, r_gain, b_gain)
+        elapsed_ms = (time.perf_counter() - t0) * 1000
+        log.info("[LuckyStackRaw] %d frames, %d APs, %.0fms", len(entries), n_aps, elapsed_ms)
+        return StackResult(rgb=rgb, n_frames=len(entries), n_aps=n_aps,
+                           mean_quality=quality, elapsed_ms=elapsed_ms)
 
+    def resize_pool(self, buffer_size: int, keep_percent: float | None = None) -> None:
+        """Change la taille du pool en cours de route (élite : N meilleures ;
+        cumul : taille du lot et part gardée). Une réduction jette les moins
+        bonnes images ; le plafond mémoire du premier ajout reste valable."""
+        with self._lock:
+            if keep_percent is not None:
+                self.keep_percent = float(keep_percent)
+            self.batch_size = int(buffer_size)
+            n = max(2, round(buffer_size * self.keep_percent / 100.0)) if self.cumulative else int(buffer_size)
+            self.requested_buffer = n
+            self.memory_capped = self._mem_cap is not None and n > self._mem_cap
+            if self.memory_capped:
+                n = self._mem_cap
+            self.buffer_size = n
+            while len(self._heap) > self.buffer_size:
+                heapq.heappop(self._heap)
+
+    def batch_ready(self) -> bool:
+        """Mode cumul : le lot en cours a vu ses `batch_size` images."""
+        with self._lock:
+            return self.cumulative and self._batch_seen >= self.batch_size
+
+    def flush_batch(self, min_frames: int = 2, r_gain: float = 1.0,
+                    b_gain: float = 1.0) -> StackResult | None:
+        """Mode cumul : empile les meilleures images du lot, vide le pool pour
+        le lot suivant, recale ce stack sur celui du 1er lot et l'ajoute à la
+        somme. Retourne le cumul courant (None si le lot est trop maigre)."""
+        t0 = time.perf_counter()
+        with self._lock:
+            entries = list(self._heap)
+            self._heap.clear()
+            self._batch_seen = 0
+        if len(entries) < min_frames:
+            return None
+        acc, n_aps, quality = self._stack_entries(entries)
+        green = np.ascontiguousarray(acc[:, :, 1], dtype=np.float32)
+        if self._cum_ref is None:
+            self._cum_ref = green
+            self._cum_window = cv2.createHanningWindow(green.shape[::-1], cv2.CV_32F)
+        else:
+            (dx, dy), _resp = cv2.phaseCorrelate(self._cum_ref, green, self._cum_window)
+            m = np.float32([[1, 0, -dx], [0, 1, -dy]])
+            h, w = green.shape
+            acc = cv2.warpAffine(acc, m, (w, h), flags=cv2.INTER_LINEAR,
+                                 borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+        weight = max(float(np.mean([e.score for e in entries])), 1e-6)
+        if self._cum_sum is None:
+            self._cum_sum = np.zeros_like(acc)
+        self._cum_sum += acc * weight
+        self._cum_weight += weight
+        self.cum_frames += len(entries)
+        self.cum_batches += 1
+        rgb = self._finish(self._cum_sum / self._cum_weight, entries[0].rgb_q is not None,
+                           r_gain, b_gain)
+        elapsed_ms = (time.perf_counter() - t0) * 1000
+        log.info("[LuckyStackRaw] lot %d : %d frames, %d APs, %.0fms (cumul %d frames)",
+                 self.cum_batches, len(entries), n_aps, elapsed_ms, self.cum_frames)
+        return StackResult(rgb=rgb, n_frames=self.cum_frames, n_aps=n_aps,
+                           mean_quality=quality, elapsed_ms=elapsed_ms)
+
+    def _reject_false_matches(self, dx: np.ndarray, dy: np.ndarray,
+                              quality: np.ndarray) -> np.ndarray:
+        """Un AP petit sur des motifs répétés (bandes de Jupiter) peut se
+        caler sur le motif voisin avec une bonne corrélation : son vecteur
+        s'écarte alors de 10 px et plus du mouvement d'ensemble, quand la
+        turbulence ne déplace localement que de 1 à 2 px. Mesuré sur un SER
+        Jupiter : ces faux appariements (10 % des AP) écrasaient le disque de
+        7 % en largeur via le champ IDW. Ils sont exclus (qualité 0)."""
+        if self.max_ap_shift <= 0:
+            return quality
+        ok = quality > self.min_ap_quality
+        if ok.sum() < 3:
+            return quality
+        mx, my = float(np.median(dx[ok])), float(np.median(dy[ok]))
+        bad = np.hypot(dx - mx, dy - my) > self.max_ap_shift
+        return np.where(bad, np.float32(0.0), quality).astype(np.float32)
+
+    def _finish(self, acc: np.ndarray, is_rgb: bool, r_gain: float, b_gain: float) -> np.ndarray:
+        """Accumulateur normalisé → RGB float32 [0, 65535]."""
+        if is_rgb:
+            # échelle commune avec le chemin Bayer : [0, 65535] pleine échelle
+            rgb = acc * np.float32(65535.0 / self.full_scale)
+            rgb[:, :, 0] *= r_gain
+            rgb[:, :, 2] *= b_gain
+            return rgb
+        bayer_stack = merge_rggb(acc[:, :, 0], acc[:, :, 1], acc[:, :, 2], acc[:, :, 3])
+        return hb.debayer_f32(np.ascontiguousarray(bayer_stack), r_gain, b_gain)
+
+    def _stack_entries(self, entries: list[_PoolEntry]) -> tuple[np.ndarray, int, float]:
+        """Aligne (AP multi-points) et empile des images du pool. Retourne
+        l'accumulateur normalisé : plans Bayer (h2, w2, 4) R/G1/G2/B, ou RGB
+        pleine résolution pour une source déjà débayérisée."""
+        entries = list(entries)
         entries.sort(key=lambda e: e.score, reverse=True)
         ref = entries[0]
         ref_g1 = self._unpack(ref.g1_q)
@@ -296,6 +436,7 @@ class LuckyStackRawEngine:
                               int(round(entry.center[1] - ref.center[1])))
                 dx, dy, quality = self._align(ref_g1, self._unpack(entry.g1_q), ap_x, ap_y,
                                                self.patch_size, self.search_radius, offset)
+                quality = self._reject_false_matches(dx, dy, quality)
 
             field_builder.precompute(h2, w2, positions, quality, self.min_ap_quality)
             map_x, map_y = field_builder.build_remap(h2, w2, positions, dx, dy, quality,
@@ -329,21 +470,4 @@ class LuckyStackRawEngine:
             quality_count += 1
 
         acc /= total_weight
-        if ref.rgb_q is not None:
-            # échelle commune avec le chemin Bayer : [0, 65535] pleine échelle
-            rgb = acc * np.float32(65535.0 / self.full_scale)
-            rgb[:, :, 0] *= r_gain
-            rgb[:, :, 2] *= b_gain
-        else:
-            bayer_stack = merge_rggb(acc[:, :, 0], acc[:, :, 1], acc[:, :, 2], acc[:, :, 3])
-            rgb = hb.debayer_f32(bayer_stack, r_gain, b_gain)
-
-        elapsed_ms = (time.perf_counter() - t0) * 1000
-        log.info("[LuckyStackRaw] %d frames, %d APs, %.0fms", len(entries), n_aps, elapsed_ms)
-        return StackResult(
-            rgb=rgb,
-            n_frames=len(entries),
-            n_aps=n_aps,
-            mean_quality=quality_sum / max(quality_count, 1),
-            elapsed_ms=elapsed_ms,
-        )
+        return acc, n_aps, quality_sum / max(quality_count, 1)
