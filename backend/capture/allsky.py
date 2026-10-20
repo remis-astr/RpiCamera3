@@ -135,7 +135,7 @@ class AllSkySession:
         self.config = cfg = config or AllSkyConfig()
         self.controller = AllskyMeanController(mean_target=cfg.mean_target,
                                                mean_threshold=cfg.mean_threshold,
-                                               max_gain=min(cfg.max_gain, camera.profile.gain_max))
+                                               max_gain=min(cfg.max_gain, getattr(camera, "gain_max", camera.profile.gain_max)))
         self._gain = float(getattr(camera, "gain", 1.0))
         tl = TimelapseConfig(interval_s=cfg.interval_s, duration_s=cfg.duration_s,
                              save_jpeg=True, save_fits=cfg.save_fits)

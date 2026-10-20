@@ -11,7 +11,7 @@ import io
 from fastapi import APIRouter, Request
 from fastapi.responses import Response
 
-from backend.capture.fits_writer import fits_black_level, write_fits
+from backend.capture.fits_writer import fits_black_level, true_values, write_fits
 
 router = APIRouter(prefix="/api/capture")
 
@@ -40,7 +40,7 @@ async def capture_fits(request: Request) -> Response:
     camera = request.app.state.camera
     data, meta = await asyncio.get_event_loop().run_in_executor(None, camera.capture_raw_array)
     black_level = fits_black_level(meta, camera.profile)
-    content = write_fits(data, meta, black_level=black_level)
+    content = write_fits(true_values(data, meta.bits), meta, black_level=black_level)
 
     path = request.app.state.storage.photo_path("fits")
     path.write_bytes(content)

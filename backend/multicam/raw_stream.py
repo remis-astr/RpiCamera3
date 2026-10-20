@@ -419,6 +419,7 @@ async def ws_raw(websocket: WebSocket) -> None:
         meta_json = json.dumps({
             "w": w, "h": h, "ExposureTime": camera.exposure_us, "AnalogueGain": camera.gain,
             "width": w, "height": h, "gain": camera.gain, "exposure_us": camera.exposure_us,
+            "hcg": getattr(camera, "hcg", False),
             "exposure_ms": round(camera.exposure_us / 1000, 3), "bayer": camera.bayer_pattern,
             "sensor": camera.sensor.upper(), "bit_depth": cur_bit_depth, "format": cur_format,
             "compression": cur_compression, "black_level": timing.get("black_level"), "ts": t0,

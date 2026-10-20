@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from backend.capture.fits_writer import fits_black_level, write_fits
+from backend.capture.fits_writer import fits_black_level, true_values, write_fits
 
 log = logging.getLogger(__name__)
 
@@ -124,7 +124,7 @@ class TimelapseSession:
         if self.config.save_fits:
             data, meta = self.camera.capture_raw_array()
             black = fits_black_level(meta, self.camera.profile)
-            fits = write_fits(data, meta, black_level=black)
+            fits = write_fits(true_values(data, meta.bits), meta, black_level=black)
             (session_dir / f"{stamp}_{idx:05d}.fits").write_bytes(fits)
         self.state.frame_count += 1
 

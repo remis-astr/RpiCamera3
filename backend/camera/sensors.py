@@ -34,10 +34,34 @@ class RawMode(object):
     # Fenêtre de crop matérielle du capteur, déplaçable sur toute la matrice
     # (SensorProfile.crop_ctrl_ids) : cadence plus haute qu'en plein champ.
     sensor_crop: bool = False
+    # Fenêtre crop de taille libre (SensorProfile.roi_ctrl_ids) : `size` n'est
+    # que la taille par défaut, la taille courante vit dans CameraController.
+    roi: bool = False
 
     @property
     def delivered_size(self) -> tuple[int, int]:
         return (self.crop_width or self.size[0], self.size[1])
+
+
+@dataclass(frozen=True)
+class CropTiming(object):
+    """De quoi estimer la cadence maximale d'un crop matériel : durée de
+    ligne = HMAX / horloge, trame = (hauteur + blanking) lignes. Le HMAX plein
+    champ dépend du débit CSI (link-frequency du dtoverlay) ; la lecture
+    rapide le réduit en proportion de la largeur, jusqu'au plancher."""
+    clock_hz: float
+    hmax: int
+    hmax_floor: int
+    vblank_lines: int
+    full_width: int
+    full_vmax: int
+
+    def fps(self, size: tuple[int, int], crop: bool, fast: bool = False) -> float:
+        hmax = self.hmax
+        if crop and fast:
+            hmax = max(self.hmax_floor, -(-self.hmax * size[0] // self.full_width))
+        vmax = size[1] + self.vblank_lines if crop else self.full_vmax
+        return self.clock_hz / (hmax * vmax)
 
 
 @dataclass(frozen=True)
@@ -60,6 +84,31 @@ class SensorProfile(object):
     # sensor_crop depuis le centre de la matrice, en pixels natifs.
     # None = fenêtre fixe, centrée.
     crop_ctrl_ids: tuple[int, int] | None = None
+    # Contrôles V4L2 (largeur, hauteur) de la fenêtre du mode roi, bornes et
+    # pas d'alignement imposés par le driver. Une nouvelle taille n'est vue
+    # de libcamera qu'après réouverture complète de la caméra.
+    roi_ctrl_ids: tuple[int, int] | None = None
+    roi_min: tuple[int, int] = (256, 128)
+    roi_step: tuple[int, int] = (16, 4)
+    # Contrôle V4L2 de la lecture rapide des crops (expérimental).
+    crop_fast_ctrl_id: int | None = None
+    crop_timing: CropTiming | None = None
+    # Gain de conversion haut (HCG) : contrôle V4L2, facteur de sensibilité
+    # par rapport au LCG au même gain analogique, et gain effectif (équivalent
+    # LCG) à partir duquel il est activé. Le gain de l'appli est ce gain
+    # effectif : analogique = effectif / facteur en HCG. libcamera ignore le HCG.
+    hcg_ctrl_id: int | None = None
+    hcg_factor: float = 1.0
+    hcg_threshold: float | None = None
+    # e-/ADU (ADC `bits`, pixel natif) au gain effectif 1 : e-/ADU ≈ e_per_adu / gain
+    # dans les deux modes (mesuré). Pour l'en-tête FITS EGAIN. None = inconnu.
+    e_per_adu: float | None = None
+    # ClearHDR (double lecture HG/LG fusionnée sur le capteur, sortie 16 bits
+    # linéaire) : contrôle V4L2 (WIDE_DYNAMIC_RANGE), gain analogique max en
+    # HDR, et ADU16 HDR par ADU16 du mode normal à électrons égaux (pente).
+    wdr_ctrl_id: int | None = None
+    hdr_gain_max: float = 1.0
+    hdr_adu_ratio: float = 1.0
 
     def get_raw_mode(self, name: str) -> RawMode:
         for m in self.raw_modes:
@@ -73,6 +122,10 @@ class SensorProfile(object):
 # DKMS (/usr/src/imx585-0.0.1), pour la cadence en planétaire. La fenêtre
 # des crops se déplace par les contrôles « Crop X/Y Offset » du driver
 # (V4L2_CID_USER_IMX585_BASE + 10/11), appliqués au démarrage du flux.
+# Le mode « roi » est une fenêtre de taille libre (contrôles ROI Width/Height,
+# + 12/13) ; « Crop Fast Readout » (+ 14) réduit la durée de ligne des crops
+# étroits. Ces trois contrôles manquent aux drivers d'avant le 2026-10-20 :
+# le mode roi est alors masqué.
 IMX585 = SensorProfile(
     name="imx585",
     raw_modes=[
@@ -83,6 +136,7 @@ IMX585 = SensorProfile(
         RawMode("crop_1280x720", (1280, 720), "SRGGB12_CSI2P", binned=False, sensor_crop=True),
         RawMode("crop_800x600", (800, 600), "SRGGB12_CSI2P", binned=False, sensor_crop=True),
         RawMode("crop_640x480", (640, 480), "SRGGB12_CSI2P", binned=False, sensor_crop=True),
+        RawMode("roi", (1024, 768), "SRGGB12_CSI2P", binned=False, sensor_crop=True, roi=True),
     ],
     raw_size=(3856, 2180),
     raw_format="SRGGB12_CSI2P",
@@ -90,6 +144,25 @@ IMX585 = SensorProfile(
     dtoverlay="imx585",          # 4 voies (config.txt : dtoverlay=imx585)
     black_level=3200,
     crop_ctrl_ids=(0x0098290A, 0x0098290B),
+    roi_ctrl_ids=(0x0098290C, 0x0098290D),
+    crop_fast_ctrl_id=0x0098290E,
+    # link-frequency 720 MHz (4 voies) : HMAX 660 en plein champ, 396 au plus
+    # rapide (valeur 4K à 1188 MHz) ; trame plein champ 2250 lignes.
+    crop_timing=CropTiming(clock_hz=74.25e6, hmax=660, hmax_floor=396,
+                           vblank_lines=48, full_width=3856, full_vmax=2250),
+    # Mesuré le 2026-10-20 (tools/measure_imx585_hcg.py) : HCG = ×5,85 ; au gain
+    # analogique minimal du HCG (3,24, imposé par le driver), soit ×19 effectif,
+    # bruit de lecture 1,0 e- contre ~3,5 e- en LCG à sensibilité égale.
+    hcg_ctrl_id=0x00982906,
+    hcg_factor=5.85,
+    hcg_threshold=19.0,
+    e_per_adu=9.6,
+    # ClearHDR mesuré le 2026-10-20 (tools/test_imx585_hdr.py) : gain 1 →
+    # 0,98 e- de bruit de lecture, ~25 ke-, 14,6 IL (normal 12,4) ; cadence ÷2 ;
+    # le driver plafonne le gain à 24 dB (code 80) et coupe le HCG.
+    wdr_ctrl_id=0x009A0915,
+    hdr_gain_max=15.85,
+    hdr_adu_ratio=1.51,
 )
 
 IMX678 = SensorProfile(
@@ -160,6 +233,8 @@ def get_sensor_profile(name: str) -> SensorProfile:
 
 
 def bits_from_format(raw_format: str) -> int:
+    if "16" in raw_format:
+        return 16
     if "12" in raw_format:
         return 12
     if "10" in raw_format:

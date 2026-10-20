@@ -68,8 +68,17 @@ function throttledPost(path, bodyFn) {
 const sendGain = throttledPost("/api/control/gain", (v) => ({ gain: Math.round(v * 10) / 10 }));
 const sendExp = throttledPost("/api/control/exposure", (v) => ({ exposure_us: Math.round(v * 1000) }));
 
+// Curseur de gain en échelle log (0-1000) : le gain effectif va de ×1 à
+// ~×374 avec le HCG, une échelle linéaire écraserait tout le bas.
+let gainMax = 64, gainThr = null;
+const gainFromPos = (p) => Math.round(Math.pow(gainMax, p / 1000) * 10) / 10;
+const posFromGain = (g) => Math.round(1000 * Math.log(Math.max(1, g)) / Math.log(gainMax));
+function showGain(g) {
+  $("gain-value").textContent = Number(g).toFixed(1);
+  $("gain-hcg").hidden = !(gainThr && g >= gainThr);
+}
 $("gain-slider").addEventListener("input", (e) => {
-  const v = parseFloat(e.target.value); $("gain-value").textContent = v.toFixed(1); sendGain(v);
+  const v = gainFromPos(parseFloat(e.target.value)); showGain(v); sendGain(v);
 });
 $("exp-slider").addEventListener("input", (e) => {
   const v = parseFloat(e.target.value); $("exp-value").textContent = v; sendExp(v);
@@ -86,11 +95,27 @@ const sendWB = throttledPost("/api/control/wb", () => ({
 // ── Mode capteur et fenêtre crop ────────────────────────────────────────
 // Les modes crop du capteur ont une fenêtre déplaçable sur toute la
 // matrice (décalage depuis le centre, en px natifs). Sur l'aperçu, un
-// rectangle tracé choisit le plus petit crop qui le contient, centré
-// dessus ; en crop, un simple clic recentre la fenêtre sur ce point.
+// rectangle tracé devient la fenêtre libre du capteur (mode roi, driver
+// récent) ou à défaut le plus petit crop qui le contient, centré dessus ;
+// en crop, un simple clic recentre la fenêtre sur ce point.
 let camSt = null;
 const modeInfo = (name) => camSt && camSt.raw_modes_info.find((m) => m.name === name);
+const fpsText = (f) => (f ? ` · ≤ ${f >= 100 ? Math.round(f) : f.toFixed(1)} i/s` : "");
+// Taille de fenêtre libre alignée comme le fera le driver, et sa cadence estimée
+function roiPreview(w, h) {
+  const [mw, mh] = camSt.roi_min, [sw, sh] = camSt.roi_step, [fw, fh] = camSt.sensor_size;
+  const al = (v, lo, st, hi) => Math.min(lo + Math.round((Math.max(lo, Math.min(hi, v)) - lo) / st) * st, hi - (hi - lo) % st);
+  const rw = al(w, mw, sw, fw), rh = al(h, mh, sh, fh);
+  const t = camSt.crop_timing;
+  let fps = null;
+  if (t) {
+    const hmax = camSt.crop_fast ? Math.max(t.hmax_floor, Math.ceil(t.hmax * rw / t.full_width)) : t.hmax;
+    fps = t.clock_hz / (hmax * (rh + t.vblank_lines));
+  }
+  return { w: rw, h: rh, fps };
+}
 function modeLabel(m) {
+  if (m.roi) return `Zone libre ${m.width}×${m.height}`;
   if (m.sensor_crop) return `Crop ${m.width}×${m.height}`;
   return m.binned ? `Plein champ, binning 2×2 (${m.width}×${m.height})` : `Plein champ natif (${m.width}×${m.height})`;
 }
@@ -98,21 +123,37 @@ function showCamStatus(s) {
   if (!s || s.error) { $("cam-mode-info").textContent = s && s.error ? "⚠ " + s.error : ""; return; }
   camSt = s;
   const sel = $("cam-mode");
-  if (sel.options.length !== s.raw_modes_info.length) {
+  const labels = s.raw_modes_info.map(modeLabel);
+  if ([...sel.options].map((o) => o.text).join() !== labels.join()) {
     sel.innerHTML = "";
-    for (const m of s.raw_modes_info) sel.add(new Option(modeLabel(m), m.name));
+    s.raw_modes_info.forEach((m, i) => sel.add(new Option(labels[i], m.name)));
   }
   sel.value = s.raw_mode;
   const m = modeInfo(s.raw_mode);
-  $("crop-tools").hidden = !s.crop_movable;
   $("crop-center").disabled = !m.sensor_crop;
   const [ox, oy] = s.crop_offset;
   const sgn = (v) => (v > 0 ? "+" : "") + v;
-  $("cam-mode-info").textContent = m.sensor_crop ? `Fenêtre décalée de X ${sgn(ox)} / Y ${sgn(oy)} px depuis le centre` : "";
+  $("cam-mode-info").textContent = (m.sensor_crop ? `Fenêtre décalée de X ${sgn(ox)} / Y ${sgn(oy)} px depuis le centre` : "")
+    + fpsText(m.fps_max);
+  $("crop-fast-wrap").hidden = !s.roi_available;
+  $("hdr-wrap").hidden = !s.hdr_available;
+  $("hdr").checked = s.hdr;
+  $("hdr").disabled = !!m.sensor_crop;
+  // en ClearHDR, pas de crop : les modes crop/zone sont grisés dans le menu
+  for (const o of $("cam-mode").options) o.disabled = s.hdr && !!(modeInfo(o.value) || {}).sensor_crop;
+  $("crop-tools").hidden = !s.crop_movable || s.hdr;
+  $("crop-fast").checked = s.crop_fast;
   for (const [id, k] of [["wb-r", "wb_red"], ["wb-b", "wb_blue"]]) {
     $(id).value = s[k]; $(id + "-v").textContent = Number(s[k]).toFixed(1);
   }
-  $("gain-slider").value = s.gain; $("gain-value").textContent = Number(s.gain).toFixed(1);
+  gainMax = s.gain_max || 64; gainThr = s.hcg_threshold;
+  $("gain-slider").value = posFromGain(s.gain); showGain(s.gain);
+  $("gain-zone").hidden = !gainThr;
+  if (gainThr) {
+    $("gain-zone").style.setProperty("--hcg-pos", posFromGain(gainThr) / 10 + "%");
+    $("gain-zone-hcg").textContent = `HCG ≥ ×${gainThr}`;
+  }
+  $("as-maxgain").max = Math.floor(gainMax);
   $("exp-slider").value = s.exposure_ms; $("exp-value").textContent = Math.round(s.exposure_ms);
 }
 async function camPost(path, body) {
@@ -127,6 +168,11 @@ async function camPost(path, body) {
 api("/api/control/status").then(showCamStatus).catch(() => {});
 $("cam-mode").addEventListener("change", () => camPost("mode", { name: $("cam-mode").value }));
 $("crop-center").addEventListener("click", () => camPost("crop", { x: 0, y: 0 }));
+$("crop-fast").addEventListener("change", (e) => camPost("crop_fast", { enabled: e.target.checked }));
+$("hdr").addEventListener("change", (e) => {
+  $("cam-mode-info").textContent = "Réouverture de la caméra…";
+  camPost("hdr", { enabled: e.target.checked });
+});
 
 let cropDrawing = false, cropStart = null;
 $("crop-draw").addEventListener("click", () => {
@@ -152,6 +198,13 @@ $("crop-draw").addEventListener("click", () => {
     Object.assign(rect.style, { display: "block",
       left: Math.min(p.x, cropStart.x) + "px", top: Math.min(p.y, cropStart.y) + "px",
       width: Math.abs(p.x - cropStart.x) + "px", height: Math.abs(p.y - cropStart.y) + "px" });
+    const box = imageBox(img, wrap);
+    if (camSt.roi_available && box) {
+      const cur = modeInfo(camSt.raw_mode);
+      const k = (cur.sensor_crop ? 1 : camSt.sensor_size[0] / box.nw) / box.k;
+      const r = roiPreview(Math.abs(p.x - cropStart.x) * k, Math.abs(p.y - cropStart.y) * k);
+      $("cam-mode-info").textContent = `Zone ${r.w}×${r.h}` + fpsText(r.fps);
+    }
   });
   wrap.addEventListener("pointerup", (e) => {
     if (!cropStart) return;
@@ -177,8 +230,13 @@ $("crop-draw").addEventListener("click", () => {
       // simple clic : recentre le crop courant (sans effet en plein champ)
       if (!cur.sensor_crop) { $("cam-mode-info").textContent = "Tracer un rectangle pour choisir la zone"; return; }
       target = cur;
+    } else if (camSt.roi_available) {
+      // fenêtre libre : exactement la zone tracée (alignée par le driver)
+      $("cam-mode-info").textContent = "Réouverture de la caméra…";
+      camPost("roi", { x: off.x, y: off.y, width: Math.round(rw), height: Math.round(rh) });
+      return;
     } else {
-      target = camSt.raw_modes_info.filter((m) => m.sensor_crop && m.width >= rw && m.height >= rh)
+      target = camSt.raw_modes_info.filter((m) => m.sensor_crop && !m.roi && m.width >= rw && m.height >= rh)
         .sort((m, n) => m.width * m.height - n.width * n.height)[0];
       if (!target) { $("cam-mode-info").textContent = "Zone plus grande que le plus grand crop : restez en plein champ"; return; }
     }

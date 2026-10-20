@@ -62,8 +62,10 @@
     </div>
     <aside class="controls">
       <div class="ctrl">
-        <label>Gain <span id="gain-value">1.0</span></label>
-        <input type="range" id="gain-slider" min="1" max="64" step="0.1" value="1.0">
+        <label>Gain <span id="gain-value">1.0</span>
+          <span id="gain-hcg" class="hcg-tag" hidden title="Gain de conversion haut : bruit de lecture ~3× plus faible, capacité du pixel réduite">HCG</span></label>
+        <input type="range" id="gain-slider" min="0" max="1000" step="1" value="0">
+        <div id="gain-zone" class="gain-zone" hidden><span>LCG</span><span id="gain-zone-hcg">HCG ≥ ×19</span></div>
       </div>
       <div class="ctrl">
         <label>Exposition <span id="exp-value">100</span> ms</label>
@@ -79,9 +81,13 @@
         <label>Mode capteur</label>
         <select id="cam-mode"></select>
         <div class="actions" id="crop-tools" style="margin-top:0.4rem">
-          <button class="btn" id="crop-draw" title="Tracer un rectangle sur l'aperçu : le plus petit crop qui le contient est centré dessus. En crop, un simple clic recentre la fenêtre.">✛ Zone sur l'aperçu</button>
+          <button class="btn" id="crop-draw" title="Tracer un rectangle sur l'aperçu : le capteur ne lit plus que cette zone (fenêtre libre), ou à défaut le plus petit crop qui la contient. En crop, un simple clic recentre la fenêtre.">✛ Zone sur l'aperçu</button>
           <button class="btn" id="crop-center" title="Ramener la fenêtre crop au centre du capteur">Recentrer</button>
         </div>
+        <label class="pa-note" id="hdr-wrap" hidden title="ClearHDR : le capteur lit chaque pixel à deux gains et les fusionne (RAW 16 bits). Mesuré à gain 1 : 14,6 IL au lieu de 12,4, bruit de lecture ~1 e-. Cadence divisée par 2, gain limité à ×15,8, plein champ seulement. Pour poses longues à gain faible, AllSky, JSK, sujets contrastés ; pas pour le Lucky.">
+          <input type="checkbox" id="hdr"> HDR capteur (ClearHDR)</label>
+        <label class="pa-note" id="crop-fast-wrap" hidden title="Durée de ligne réduite avec la largeur de la fenêtre : jusqu'à ~1,7× la cadence sur les crops étroits. Expérimental : vérifier l'absence de défauts d'image.">
+          <input type="checkbox" id="crop-fast"> Lecture rapide des crops (expérimental)</label>
         <p class="pa-note" id="cam-mode-info"></p>
       </div>
       <div class="actions">
@@ -107,7 +113,7 @@
           <label>Gain <select id="as-gain-mode"><option value="auto">automatique</option><option value="fixed">fixe (gain courant)</option></select></label>
           <label>Luminosité visée <input type="number" id="as-target" value="30" min="5" max="80"> %</label>
           <label>Tolérance <input type="number" id="as-thr" value="5" min="1" max="20"> %</label>
-          <label>Gain max <input type="number" id="as-maxgain" value="64" min="1" max="64" step="0.1"></label>
+          <label>Gain max <input type="number" id="as-maxgain" value="64" min="1" max="64" step="0.1" title="Gain effectif ; au-delà du seuil HCG, le capteur passe en gain de conversion haut"></label>
           <label>Pose <input type="number" id="as-expo" value="0" min="0" step="1"> ms <span class="pa-note">(0 = actuelle)</span></label>
           <label>Durée max <input type="number" id="as-duration" value="0" min="0"> min <span class="pa-note">(0 = jusqu'à Stop)</span></label>
           <label>Empiler <input type="number" id="as-stack" value="1" min="1" max="10"> image(s) par vue</label>

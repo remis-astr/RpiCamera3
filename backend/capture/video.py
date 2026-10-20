@@ -28,6 +28,7 @@ from pathlib import Path
 
 import numpy as np
 
+from backend.camera.sensors import bits_from_format
 from backend.capture.ser import BAYER_COLOR_IDS, SerWriter
 
 log = logging.getLogger(__name__)
@@ -67,8 +68,7 @@ class VideoRecorder:
 
     def _ser_loop(self, path: Path, duration_s: float, fps: float) -> None:
         mode = self.camera.current_raw_mode
-        bits = self.camera.profile.get_raw_mode(self.camera.raw_mode).format
-        bits = 12 if "12" in bits else (10 if "10" in bits else 16)
+        bits = bits_from_format(mode.format)   # 16 en ClearHDR
         color_id = _BAYER_TO_COLOR_ID.get(mode.bayer, 8)
         # MSB-justifié 16 bits → vraies valeurs `bits`-bit
         justify_shift = max(0, 16 - bits)

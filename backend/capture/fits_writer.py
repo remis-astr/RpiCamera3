@@ -11,6 +11,14 @@ from __future__ import annotations
 import numpy as np
 
 
+def true_values(data: np.ndarray, bits: int) -> np.ndarray:
+    """RAW du capteur (justifié MSB, ×2^(16-bits)) → vraies valeurs ADC, la
+    convention de nos FITS (BITDEPTH = profondeur des données, BLKLEVEL dans
+    les mêmes unités) comme des SER — c'est ce qu'attendent le rejeu Live
+    Stack et fits_file_source.js de Multicam, qui décalent de 16 - BITDEPTH."""
+    return data >> (16 - bits) if bits < 16 else data
+
+
 def fits_black_level(meta, profile=None) -> int | None:
     black16 = profile.black_level if profile is not None else 0
     if not black16:
@@ -33,7 +41,11 @@ def write_fits(data: np.ndarray, meta, black_level: int | None = None) -> bytes:
         "XBAYROFF=                    0",
         "YBAYROFF=                    0",
         f"EXPTIME = {exp_s:>20.6f}",
-        f"GAIN    = {meta.gain:>20.4f}",
+        f"GAIN    = {meta.gain:>20.4f} / effective gain (LCG equivalent)",
+        *([f"HCG     = {'T' if meta.hcg else 'F':>20} / high conversion gain"]
+          if getattr(meta, "hcg", None) is not None else []),
+        *([f"EGAIN   = {meta.e_per_unit:>20.6f} / [e-/ADU] data units"]
+          if getattr(meta, "e_per_unit", None) else []),
         f"INSTRUME= '{meta.sensor.upper():<8}'",
         f"BITDEPTH= {meta.bits:>20d} / sensor ADC bits, data not shifted",
         *([f"BLKLEVEL= {black_level:>20d} / [ADU] black level, data units"] if black_level is not None else []),

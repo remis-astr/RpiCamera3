@@ -57,7 +57,7 @@ def _handle(camera: Any, msg: dict[str, Any], app: Any) -> dict[str, Any]:
         return {"cmd": "pong"}
     if cmd == "set_gain":
         camera.set_gain(float(msg["value"]))
-        return {"cmd": "ack", "gain": camera.gain}
+        return {"cmd": "ack", "gain": camera.gain, "hcg": getattr(camera, "hcg", False)}
     if cmd == "set_exposure":
         camera.set_exposure_us(int(float(msg["value_ms"]) * 1000))
         return {"cmd": "ack", "exposure_us": camera.exposure_us, "exposure_ms": camera.exposure_us / 1000}

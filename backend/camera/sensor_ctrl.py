@@ -15,6 +15,8 @@ import struct
 
 # _IOWR('V', 28, struct v4l2_control { __u32 id; __s32 value; })
 VIDIOC_S_CTRL = 0xC008561C
+# _IOWR('V', 36, struct v4l2_queryctrl) — 68 octets
+VIDIOC_QUERYCTRL = 0xC0445624
 
 
 def find_subdev(sensor: str) -> str | None:
@@ -30,5 +32,18 @@ def set_ctrl(device: str, ctrl_id: int, value: int) -> None:
     fd = os.open(device, os.O_RDWR)
     try:
         fcntl.ioctl(fd, VIDIOC_S_CTRL, struct.pack("Ii", ctrl_id, int(value)))
+    finally:
+        os.close(fd)
+
+
+def has_ctrl(device: str, ctrl_id: int) -> bool:
+    """Le driver expose-t-il ce contrôle (driver plus ancien sinon) ?"""
+    fd = os.open(device, os.O_RDWR)
+    try:
+        # struct v4l2_queryctrl : 68 octets, id en tête
+        fcntl.ioctl(fd, VIDIOC_QUERYCTRL, struct.pack("I64x", ctrl_id))
+        return True
+    except OSError:
+        return False
     finally:
         os.close(fd)

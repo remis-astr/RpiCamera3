@@ -61,6 +61,9 @@ def start_preview_loop(app) -> None:
             try:
                 app.state.last_preview_jpeg = camera.capture_preview_jpeg()
             except Exception:
+                if getattr(camera, "_picam2", True) is None:
+                    time.sleep(0.2)   # caméra en réouverture (fenêtre roi) : attendre
+                    continue
                 log.exception("Échec capture preview")
                 time.sleep(1.0)
                 continue

@@ -75,8 +75,9 @@ class JSKController:
             raise RuntimeError("JSK déjà actif")
         self._reset()
         self.recording = record
-        bits = 12 if "12" in camera.current_raw_mode.format else 16
-        self._shift = max(0, 16 - bits)
+        # Flux live toujours sur 16 bits (12 bits justifié MSB, ou ClearHDR
+        # vrai 16 bits à la même échelle) : → 12 bits pour le processeur.
+        self._shift = 4
         self.mode = "live"
         self._fps = fps
         self._thread = threading.Thread(target=self._live_loop, args=(camera,),

@@ -44,6 +44,21 @@ class CropRequest(BaseModel):
     mode: str | None = None       # mode crop à prendre (défaut : le courant)
 
 
+class RoiRequest(BaseModel):
+    x: int                        # centre : décalage depuis le centre, px natifs
+    y: int
+    width: int                    # taille voulue, alignée par le driver
+    height: int
+
+
+class CropFastRequest(BaseModel):
+    enabled: bool
+
+
+class HdrRequest(BaseModel):
+    enabled: bool
+
+
 def _camera_user(request: Request) -> str | None:
     """Qui utilise le flux caméra en ce moment (None = libre)."""
     if _recording_busy(request):
@@ -104,6 +119,48 @@ async def set_crop(body: CropRequest, request: Request) -> JSONResponse:
     camera = request.app.state.camera
     try:
         await asyncio.get_event_loop().run_in_executor(None, camera.set_crop, body.x, body.y, body.mode)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=422)
+    return JSONResponse(camera.status())
+
+
+@router.post("/roi")
+async def set_roi(body: RoiRequest, request: Request) -> JSONResponse:
+    """Fenêtre crop de taille libre : la caméra est rouverte (~1-2 s)."""
+    user = _camera_user(request)
+    if user:
+        return JSONResponse({"error": f"caméra utilisée ({user})"}, status_code=409)
+    camera = request.app.state.camera
+    try:
+        await asyncio.get_event_loop().run_in_executor(
+            None, camera.set_roi, body.x, body.y, body.width, body.height)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=422)
+    return JSONResponse(camera.status())
+
+
+@router.post("/crop_fast")
+async def set_crop_fast(body: CropFastRequest, request: Request) -> JSONResponse:
+    user = _camera_user(request)
+    if user:
+        return JSONResponse({"error": f"caméra utilisée ({user})"}, status_code=409)
+    camera = request.app.state.camera
+    try:
+        await asyncio.get_event_loop().run_in_executor(None, camera.set_crop_fast, body.enabled)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=422)
+    return JSONResponse(camera.status())
+
+
+@router.post("/hdr")
+async def set_hdr(body: HdrRequest, request: Request) -> JSONResponse:
+    """ClearHDR du capteur (plein champ) : la caméra est rouverte (~1-2 s)."""
+    user = _camera_user(request)
+    if user:
+        return JSONResponse({"error": f"caméra utilisée ({user})"}, status_code=409)
+    camera = request.app.state.camera
+    try:
+        await asyncio.get_event_loop().run_in_executor(None, camera.set_hdr, body.enabled)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=422)
     return JSONResponse(camera.status())

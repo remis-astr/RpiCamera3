@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from backend.camera import sensor_ctrl
 from backend.camera.sensors import RawMode, SensorProfile, bits_from_format, get_sensor_profile
@@ -36,6 +36,9 @@ class FrameMeta:
     gain: float
     sensor_timestamp_ns: int
     wall_time: float
+    hcg: bool = False
+    # e- par ADU aux bits du capteur (vraies valeurs, binning compris) ; None = inconnu
+    e_per_unit: float | None = None
 
 
 class CameraController:
@@ -54,6 +57,19 @@ class CameraController:
         # Décalage de la fenêtre des modes crop depuis le centre de la
         # matrice (px natifs) — gardé d'un mode crop à l'autre.
         self.crop_offset: tuple[int, int] = (0, 0)
+        # Taille courante du mode roi (fenêtre libre) et lecture rapide des
+        # crops ; roi_available dit si le driver a les contrôles voulus.
+        roi = next((m for m in self.profile.raw_modes if m.roi), None)
+        self.roi_size: tuple[int, int] = roi.size if roi else (0, 0)
+        self.crop_fast: bool = False
+        self.roi_available: bool = False
+        # Gain de conversion haut : actif quand le gain (effectif) atteint le
+        # seuil du profil et que le driver a le contrôle.
+        self.hcg: bool = False
+        self.hcg_available: bool = False
+        # ClearHDR : RAW 16 bits vrai (noir inchangé à 3200), plein champ seulement.
+        self.hdr: bool = False
+        self.hdr_available: bool = False
         self._lock = threading.Lock()
         # Appelées par picamera2 (son thread caméra) pour chaque image
         # produite — présélection du flux /ws/raw (voir add_frame_callback).
@@ -78,7 +94,13 @@ class CameraController:
 
     @property
     def current_raw_mode(self) -> RawMode:
-        return self.profile.get_raw_mode(self.raw_mode)
+        return self._sized(self.profile.get_raw_mode(self.raw_mode))
+
+    def _sized(self, mode: RawMode) -> RawMode:
+        if mode.roi:
+            mode = replace(mode, size=self.roi_size)
+        # ClearHDR : vrai 16 bits (même échelle que le 12 bits justifié MSB)
+        return replace(mode, format="SRGGB16") if self.hdr and not mode.sensor_crop else mode
 
     def open(self) -> None:
         from backend.camera.libcamera_env import use_custom_libcamera
@@ -86,8 +108,12 @@ class CameraController:
         use_custom_libcamera()
         from picamera2 import Picamera2  # import tardif : absent/cassé hors Pi
 
+        # Avant Picamera2() : libcamera relève les tailles du capteur (dont
+        # celle du mode roi) à la création de son CameraManager.
+        self._write_sensor_ctrls()
+        if self.current_raw_mode.roi and not self.roi_available:
+            self.reset_mode_to_default()
         picam2 = Picamera2()
-        self._write_crop_offset()   # le driver garde l'ancienne valeur sinon
         self._configure(picam2)
         picam2.post_callback = self._dispatch_frame
         picam2.start()
@@ -111,11 +137,16 @@ class CameraController:
             main={"size": mode.delivered_size},
         )
         picam2.configure(config)
-        self._raw_stride = picam2.camera_configuration()["raw"]["stride"]
+        raw = picam2.camera_configuration()["raw"]
+        self._raw_stride = raw["stride"]
+        if tuple(raw["size"]) != tuple(mode.size):
+            # libcamera a pris le mode capteur le plus proche : taille roi
+            # pas encore relevée (CameraManager resté ouvert ?).
+            log.warning("Mode %s : flux RAW %s au lieu de %s", mode.name, tuple(raw["size"]), mode.size)
 
     def _apply_controls(self) -> None:
         if self._picam2 is not None:
-            self._picam2.set_controls({"AnalogueGain": self.gain, "ExposureTime": self.exposure_us,
+            self._picam2.set_controls({"AnalogueGain": self.analog_gain, "ExposureTime": self.exposure_us,
                                        "FrameDurationLimits": self._frame_duration(),
                                        "ColourGains": (self.wb_red, self.wb_blue)})
 
@@ -128,35 +159,117 @@ class CameraController:
     def set_mode(self, name: str) -> None:
         """Change de mode capteur à chaud (stop → reconfigure → start), en
         gardant gain/pose/balance."""
-        mode = self.profile.get_raw_mode(name)   # ValueError si inconnu
+        mode = self._sized(self.profile.get_raw_mode(name))   # ValueError si inconnu
+        if mode.roi and not self.roi_available:
+            raise ValueError("driver sans fenêtre libre (mode roi)")
+        if mode.sensor_crop and self.hdr:
+            raise ValueError("ClearHDR actif : modes plein champ seulement")
         with self._lock:
             self.raw_mode = name
             if mode.sensor_crop and self.profile.crop_ctrl_ids is not None:
                 # même centre, ramené dans la matrice pour cette taille de fenêtre
                 self.crop_offset = self._clamp_crop(mode, *self.crop_offset)
-                self._write_crop_offset()
-            if self._picam2 is not None:
-                self._picam2.stop()
-                self._configure(self._picam2)
-                self._picam2.start()
-                self._apply_controls()
+            self._restart()
         log.info("Mode capteur → %s", name)
+
+    def _restart(self, reopen: bool = False) -> None:
+        """Relance le flux pour que le driver reprenne ses contrôles maison.
+        `reopen` ferme complètement picamera2 et son CameraManager : seul moyen
+        pour que libcamera relève une nouvelle taille de fenêtre roi."""
+        if self._picam2 is None:
+            self._write_sensor_ctrls()
+            return
+        if reopen:
+            picam2, self._picam2 = self._picam2, None
+            picam2.stop()
+            picam2.close()
+            del picam2
+            self.open()
+            return
+        self._picam2.stop()
+        self._write_sensor_ctrls()
+        self._configure(self._picam2)
+        self._picam2.start()
+        self._apply_controls()
 
     def _clamp_crop(self, mode: RawMode, x: int, y: int) -> tuple[int, int]:
         sw, sh = self.profile.raw_size
         mx, my = (sw - mode.size[0]) // 2, (sh - mode.size[1]) // 2
         return (max(-mx, min(mx, int(x))), max(-my, min(my, int(y))))
 
-    def _write_crop_offset(self) -> None:
-        ids = self.profile.crop_ctrl_ids
-        if ids is None:
+    def _write_sensor_ctrls(self) -> None:
+        """Contrôles maison du driver, flux arrêté : ClearHDR, HCG, position du
+        crop, taille roi et lecture rapide (WDR, roi et lecture rapide sont
+        verrouillés par le driver pendant le flux)."""
+        p = self.profile
+        if p.crop_ctrl_ids is None and p.hcg_ctrl_id is None:
             return
-        dev = sensor_ctrl.find_subdev(self.profile.name)
+        dev = sensor_ctrl.find_subdev(p.name)
         if dev is None:
-            log.warning("Subdev %s introuvable : position du crop non appliquée", self.profile.name)
+            log.warning("Subdev %s introuvable : contrôles du driver non appliqués", p.name)
             return
-        for cid, v in zip(ids, self.crop_offset):
+        values = []
+        self.hdr_available = p.wdr_ctrl_id is not None and sensor_ctrl.has_ctrl(dev, p.wdr_ctrl_id)
+        if self.hdr_available:
+            values.append((p.wdr_ctrl_id, int(self.hdr)))   # avant le HCG : le WDR le coupe
+        self.hcg_available = p.hcg_ctrl_id is not None and sensor_ctrl.has_ctrl(dev, p.hcg_ctrl_id)
+        if self.hcg_available:
+            self.hcg = self._want_hcg(self.gain)
+            values.append((p.hcg_ctrl_id, int(self.hcg)))
+        if p.crop_ctrl_ids is None:
+            for cid, v in values:
+                sensor_ctrl.set_ctrl(dev, cid, v)
+            return
+        values += list(zip(p.crop_ctrl_ids, self.crop_offset))
+        self.roi_available = p.roi_ctrl_ids is not None and sensor_ctrl.has_ctrl(dev, p.roi_ctrl_ids[0])
+        if self.roi_available:
+            values += list(zip(p.roi_ctrl_ids, self.roi_size))
+        if p.crop_fast_ctrl_id is not None and sensor_ctrl.has_ctrl(dev, p.crop_fast_ctrl_id):
+            values.append((p.crop_fast_ctrl_id, int(self.crop_fast)))
+        for cid, v in values:
             sensor_ctrl.set_ctrl(dev, cid, v)
+
+    def _align_roi(self, width: int, height: int) -> tuple[int, int]:
+        """Taille roi au pas du driver, entre le minimum et la matrice."""
+        p = self.profile
+        out = []
+        for v, lo, step, hi in zip((width, height), p.roi_min, p.roi_step, p.raw_size):
+            v = lo + int((max(lo, min(hi, int(v))) - lo) / step + 0.5) * step  # comme Math.round (UI)
+            out.append(min(v, hi - (hi - lo) % step))
+        return out[0], out[1]
+
+    def set_roi(self, x: int, y: int, width: int, height: int) -> None:
+        """Fenêtre crop de taille libre (alignée au pas du driver) centrée à
+        (x, y) depuis le centre de la matrice. La caméra est rouverte en
+        entier (~1-2 s) pour que libcamera voie la nouvelle taille."""
+        mode = next((m for m in self.profile.raw_modes if m.roi), None)
+        if mode is None or not self.roi_available:
+            raise ValueError(f"{self.profile.name} : pas de fenêtre libre (driver trop ancien ?)")
+        if self.hdr:
+            raise ValueError("ClearHDR actif : modes plein champ seulement")
+        with self._lock:
+            size = self._align_roi(width, height)
+            reopen = size != self.roi_size
+            self.roi_size = size
+            self.raw_mode = mode.name
+            self.crop_offset = self._clamp_crop(self.current_raw_mode, x, y)
+            self._restart(reopen=reopen)
+        log.info("Fenêtre libre %s, décalage %s", self.roi_size, self.crop_offset)
+
+    def set_crop_fast(self, enabled: bool) -> None:
+        """Lecture rapide des crops (durée de ligne réduite avec la largeur),
+        expérimentale : prise en compte au prochain réglage de format."""
+        if self.profile.crop_fast_ctrl_id is None or not self.roi_available:
+            raise ValueError(f"{self.profile.name} : lecture rapide non disponible")
+        with self._lock:
+            self.crop_fast = bool(enabled)
+            self._restart()
+        log.info("Lecture rapide des crops : %s", self.crop_fast)
+
+    def frame_rate_max(self, mode: RawMode) -> float | None:
+        """Cadence maximale estimée du mode (pose plus courte que la trame)."""
+        t = self.profile.crop_timing
+        return None if t is None else t.fps(mode.size, mode.sensor_crop, self.crop_fast)
 
     def set_crop(self, x: int, y: int, mode_name: str | None = None) -> None:
         """Place la fenêtre crop (décalage depuis le centre, px natifs) et
@@ -164,18 +277,17 @@ class CameraController:
         pour que le driver la reprenne au démarrage, comme pour set_mode."""
         if self.profile.crop_ctrl_ids is None:
             raise ValueError(f"{self.profile.name} : pas de crop déplaçable")
-        mode = self.profile.get_raw_mode(mode_name or self.raw_mode)
+        mode = self._sized(self.profile.get_raw_mode(mode_name or self.raw_mode))
         if not mode.sensor_crop:
             raise ValueError(f"{mode.name} n'est pas un mode crop")
+        if mode.roi and not self.roi_available:
+            raise ValueError("driver sans fenêtre libre (mode roi)")
+        if self.hdr:
+            raise ValueError("ClearHDR actif : modes plein champ seulement")
         with self._lock:
             self.crop_offset = self._clamp_crop(mode, x, y)
             self.raw_mode = mode.name
-            self._write_crop_offset()
-            if self._picam2 is not None:
-                self._picam2.stop()
-                self._configure(self._picam2)
-                self._picam2.start()
-                self._apply_controls()
+            self._restart()
         log.info("Crop %s, décalage %s", mode.name, self.crop_offset)
 
     def set_wb(self, red: float, blue: float) -> None:
@@ -205,10 +317,65 @@ class CameraController:
     def reset_mode_to_default(self) -> None:
         self.raw_mode = self.profile.raw_modes[0].name
 
+    @property
+    def gain_max(self) -> float:
+        """Gain effectif maximal (analogique max × facteur HCG si disponible)."""
+        if self.hdr:
+            return self.profile.hdr_gain_max
+        return self.profile.gain_max * (self.profile.hcg_factor if self.hcg_available else 1.0)
+
+    @property
+    def analog_gain(self) -> float:
+        """Gain analogique demandé à libcamera pour le gain effectif courant."""
+        return self.gain / self.profile.hcg_factor if self.hcg else self.gain
+
+    def _want_hcg(self, gain: float) -> bool:
+        t = self.profile.hcg_threshold
+        return self.hcg_available and not self.hdr and t is not None and gain >= t
+
     def set_gain(self, gain: float) -> None:
-        self.gain = max(1.0, min(self.profile.gain_max, float(gain)))
+        """Gain effectif (équivalent LCG). Au passage du seuil, le HCG est
+        basculé à chaud : le driver l'écrit tout de suite, libcamera applique
+        le nouveau gain analogique une ou deux images plus tard (transition)."""
+        self.gain = max(1.0, min(self.gain_max, float(gain)))
+        hcg = self._want_hcg(self.gain)
+        if hcg != self.hcg:
+            self.hcg = hcg
+            dev = sensor_ctrl.find_subdev(self.profile.name)
+            if dev is not None:
+                sensor_ctrl.set_ctrl(dev, self.profile.hcg_ctrl_id, int(hcg))
+            log.info("HCG %s (gain effectif %.1f)", "activé" if hcg else "désactivé", self.gain)
         if self._picam2 is not None:
-            self._picam2.set_controls({"AnalogueGain": self.gain})
+            self._picam2.set_controls({"AnalogueGain": self.analog_gain})
+
+    def _frame_gain(self, md: dict) -> float:
+        """Gain effectif d'une image d'après ses métadonnées libcamera."""
+        g = float(md.get("AnalogueGain", 0.0))
+        return g * self.profile.hcg_factor if self.hcg else g
+
+    def _e_per_unit(self, mode: RawMode, gain: float) -> float | None:
+        """e- par ADU (vraies valeurs aux bits du capteur, unité des FITS) :
+        ∝ 1/gain effectif ; binning 2×2 = moyenne de 4 px (×4)."""
+        k = self.profile.e_per_adu
+        if k is None or gain <= 0:
+            return None
+        if self.hdr:   # ADU16 du ClearHDR : 16× l'échelle 12 bits, × pente HDR
+            k /= 16 * self.profile.hdr_adu_ratio
+        return k / gain * (4 if mode.binned else 1)
+
+    def set_hdr(self, enabled: bool) -> None:
+        """ClearHDR (plein champ) : WIDE_DYNAMIC_RANGE change les formats du
+        capteur, la caméra est rouverte en entier comme pour la fenêtre roi."""
+        if not self.hdr_available:
+            raise ValueError(f"{self.profile.name} : ClearHDR non disponible")
+        if enabled and self.current_raw_mode.sensor_crop:
+            raise ValueError("ClearHDR : modes plein champ seulement (pas de crop)")
+        with self._lock:
+            self.hdr = bool(enabled)
+            self.gain = max(1.0, min(self.gain_max, self.gain))
+            self.hcg = self._want_hcg(self.gain)
+            self._restart(reopen=True)
+        log.info("ClearHDR : %s", self.hdr)
 
     def set_exposure_us(self, exposure_us: int) -> None:
         self.exposure_us = max(1, int(exposure_us))
@@ -239,9 +406,11 @@ class CameraController:
             binned=mode.binned,
             sensor=self.profile.name,
             exposure_us=int(md.get("ExposureTime", 0)),
-            gain=float(md.get("AnalogueGain", 0.0)),
+            gain=self._frame_gain(md),
             sensor_timestamp_ns=int(md.get("SensorTimestamp", 0)),
             wall_time=time.time(),
+            hcg=self.hcg,
+            e_per_unit=self._e_per_unit(mode, self._frame_gain(md)),
         )
         return bytes(buf), meta
 
@@ -290,14 +459,22 @@ class CameraController:
 
     def status(self) -> dict:
         """Statut au format de Multicam (pages Live/Lucky Stack)."""
+        modes = [self._sized(m) for m in self.profile.raw_modes if not m.roi or self.roi_available]
         return {
-            "sensor": self.sensor, "gain": self.gain, "gain_max": self.profile.gain_max,
+            "sensor": self.sensor, "gain": self.gain, "gain_max": self.gain_max,
+            "hcg": self.hcg, "hcg_threshold": self.profile.hcg_threshold if self.hcg_available else None,
+            "hcg_factor": self.profile.hcg_factor, "analog_gain": round(self.analog_gain, 3),
+            "hdr": self.hdr, "hdr_available": self.hdr_available,
             "exposure_us": self.exposure_us, "exposure_ms": self.exposure_us / 1000,
-            "raw_mode": self.raw_mode, "raw_modes": [m.name for m in self.profile.raw_modes],
+            "raw_mode": self.raw_mode, "raw_modes": [m.name for m in modes],
             "raw_modes_info": [
                 {"name": m.name, "width": m.delivered_size[0], "height": m.delivered_size[1],
-                 "binned": m.binned, "bits": bits_from_format(m.format), "sensor_crop": m.sensor_crop}
-                for m in self.profile.raw_modes],
+                 "binned": m.binned, "bits": bits_from_format(m.format), "sensor_crop": m.sensor_crop,
+                 "roi": m.roi, "fps_max": self.frame_rate_max(m)}
+                for m in modes],
+            "roi_available": self.roi_available, "roi_min": list(self.profile.roi_min),
+            "roi_step": list(self.profile.roi_step), "crop_fast": self.crop_fast,
+            "crop_timing": vars(self.profile.crop_timing) if self.profile.crop_timing else None,
             "raw_size": list(self.raw_size), "wb_red": self.wb_red, "wb_blue": self.wb_blue,
             "sensor_size": list(self.profile.raw_size), "crop_offset": list(self.crop_offset),
             "crop_movable": self.profile.crop_ctrl_ids is not None,
