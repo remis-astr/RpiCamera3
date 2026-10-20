@@ -95,6 +95,10 @@ _HDR_TOGGLE = (
     'headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:c.checked})}).then(r=>r.json()).catch(e=>({error:String(e)}));'
     'if(r.error){alert(r.error);c.checked=!c.checked;c.disabled=false;}else location.reload();};});</script>')
 
+# Zone capteur (fenêtre libre IMX585) tracée sur l'aperçu du Pi, sous le menu
+# ROI (recadrage logiciel) de Lucky/Live : voir web/static/mc_sensor_zone.js.
+_SENSOR_ZONE = '<script src="/static/mc_sensor_zone.js"></script>'
+
 
 @router.get("/mc")
 @router.get("/mc/")
@@ -115,7 +119,7 @@ async def mc_file(path: str) -> Response:
         return FileResponse(target)
     text = target.read_text(encoding="utf-8").replace("/static/", "/mc/")
     if target.suffix == ".html":
-        text = text.replace("</head>", _HIDE_NAV + _MODE_LINK + _GPU_BADGE + _HCG_GAIN + _HDR_TOGGLE + "</head>", 1)
+        text = text.replace("</head>", _HIDE_NAV + _MODE_LINK + _GPU_BADGE + _HCG_GAIN + _HDR_TOGGLE + _SENSOR_ZONE + "</head>", 1)
     media = mimetypes.guess_type(target.name)[0] or "text/plain"
     if target.suffix == ".js":
         media = "text/javascript"
