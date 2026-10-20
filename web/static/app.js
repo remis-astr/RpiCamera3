@@ -662,23 +662,72 @@ async function liveRefresh() {
     const rep = s.report;
     $("ls-status").textContent = `${s.mode || "arrêté"} — ${p.seen || 0}` +
       (p.total ? "/" + p.total : "") + ` vues, ${p.stacked || 0} empilées, ${p.rejected || 0} rejetées` +
-      (s.engine === "multicam" && rep ? ` · ${rep.stars ?? "?"} étoiles, HFR ${rep.hfr != null ? rep.hfr.toFixed(1) : "?"} px, ${rep.hotPixels ?? 0} pixels chauds` : "");
+      (s.engine === "multicam" && rep ? ` · ${rep.stars ?? "?"} étoiles, HFR ${rep.hfr != null ? rep.hfr.toFixed(1) : "?"} px, ${rep.hotPixels ?? 0} pixels chauds` : "") +
+      (s.frame_fusion ? ` · fusion HDR Galaxy active (${s.frame_fusion.levels} niveaux, par image)` : "");
     if (p.stacked > 0) $("livestk-stack").src = "/api/live/stack.jpg?t=" + Date.now();
   } catch (e) {}
 }
 setInterval(liveRefresh, 2000);
 
 // ── JSK Live (mode de traitement, fonctionnel) ──────────────────────────
-[["jsk-sc","jsk-sc-v"],["jsk-bc","jsk-bc-v"],["jsk-ds","jsk-ds-v"]].forEach(([s,v]) =>
+[["jsk-sc","jsk-sc-v"],["jsk-ds","jsk-ds-v"],["jsk-bg","jsk-bg-v"]].forEach(([s,v]) =>
   $(s).addEventListener("input", (e) => $(v).textContent = e.target.value));
+// Poids par niveau HDR (JSK, Galaxy) : niveau i = écrêtage à i diaphragmes
+// sous la saturation, soit les (bits − i) bits de poids faible (0 = image
+// entière, hautes lumières ; derniers = ombres très remontées).
+function hdrWeightRows(box, weights, n, bits, onChange) {
+  box.innerHTML = "";
+  if (n < 2) return;
+  for (let i = 0; i < n; i++) {
+    const row = document.createElement("label");
+    row.className = "jsk-w";
+    row.title = i === 0 ? `Image entière (${bits} bits)`
+      : `Écrêtée à ${i} diaphragme${i > 1 ? "s" : ""} sous la saturation : les ${bits - i} bits de poids faible`;
+    row.innerHTML = `<span>${bits - i} bits</span>` +
+      `<input type="range" min="0" max="100" step="5" value="${weights[i]}"><span>${weights[i]}</span>`;
+    const r = row.querySelector("input");
+    r.addEventListener("input", () => { weights[i] = parseInt(r.value); row.lastChild.textContent = r.value; });
+    r.addEventListener("change", onChange);
+    box.appendChild(row);
+  }
+}
+const camBits = () => (!camSt ? 12 : camSt.hdr ? 16 : ((modeInfo(camSt.raw_mode) || {}).bits || 12));
+const jskWeights = [100, 100, 100, 100, 100, 100, 100, 100];
+let jskState = null;   // dernier statut JSK (mode, profondeur de la source)
+function jskBits() {   // profondeur réelle : SER en rendu, sinon mode caméra
+  if (jskState && jskState.mode === "replay" && jskState.params) return jskState.params.src_bits;
+  return camBits();
+}
+let jskShownBits = null;
+function jskShowWeights() {
+  const bits = jskBits(), n = parseInt($("jsk-lv").value);
+  jskShownBits = bits;
+  $("jsk-lv-v").textContent = n === 1 ? "1 (linéaire)" : n;
+  hdrWeightRows($("jsk-weights"), jskWeights, n, bits, () => jskPost("config", jskParams()));
+}
+function jskShowAccum() {
+  const a = parseInt($("jsk-ea").value);
+  $("jsk-win").hidden = $("jsk-acc").value !== "window";
+  $("jsk-ema").hidden = !$("jsk-ema-on").checked;
+  $("jsk-ea-v").textContent = a;
+  $("jsk-ea-n").textContent = `(≈ ${Math.max(1, Math.round(200 / a - 1))} images)`;
+  $("jsk-ds-wrap").hidden = $("jsk-dn").value !== "2";
+}
+$("jsk-lv").addEventListener("input", jskShowWeights);
+["jsk-acc", "jsk-ea", "jsk-dn", "jsk-ema-on"].forEach((id) => $(id).addEventListener("input", jskShowAccum));
+jskShowWeights(); jskShowAccum();
 const JSK_COLOR = ["jsk-r", "jsk-g", "jsk-b", "jsk-ct"];
 JSK_COLOR.forEach((s) =>
   $(s).addEventListener("input", (e) => $(s + "-v").textContent = Number(e.target.value).toFixed(1)));
 function jskParams() {
   return {
+    accum_mode: $("jsk-acc").value,
     stack_count: parseInt($("jsk-sc").value),
-    hdr_method: parseInt($("jsk-hdr").value),
-    hdr_bits_clip: parseInt($("jsk-bc").value),
+    ema_enabled: $("jsk-ema-on").checked,
+    ema_alpha: parseInt($("jsk-ea").value) / 100,
+    hdr_levels: parseInt($("jsk-lv").value),
+    hdr_weights: jskWeights.slice(0, parseInt($("jsk-lv").value)),
+    bg_offset: parseInt($("jsk-bg").value) * 16,   // ADU 12 bits → échelle 16 bits
     denoise_type: parseInt($("jsk-dn").value),
     denoise_strength: parseInt($("jsk-ds").value),
     color_enabled: $("jsk-col").checked,
@@ -698,7 +747,6 @@ async function jskPost(path, body) {
 // Aperçu = traitement en direct sans MP4 ; « Enregistrer » démarre le live
 // en enregistrant, ou, si l'aperçu tourne déjà, bascule l'enregistrement
 // sans l'interrompre.
-let jskState = null;
 $("jsk-preview").addEventListener("click", () => jskPost("live", { ...jskParams(), record: false }));
 $("jsk-live").addEventListener("click", () => {
   if (jskState && jskState.mode === "live") jskPost("record", { on: !jskState.recording });
@@ -708,7 +756,7 @@ $("jsk-save-png").addEventListener("click", () => jskPost("save", { formats: ["p
 $("jsk-save-fits").addEventListener("click", () => jskPost("save", { formats: ["fits"] }));
 $("jsk-stop").addEventListener("click", () => jskPost("stop"));
 // Réglages à chaud pendant le live (sans redémarrer)
-["jsk-hdr","jsk-dn","jsk-sc","jsk-bc","jsk-ds","jsk-col", ...JSK_COLOR].forEach((id) =>
+["jsk-acc","jsk-ema-on","jsk-ea","jsk-lv","jsk-bg","jsk-dn","jsk-sc","jsk-ds","jsk-col", ...JSK_COLOR].forEach((id) =>
   $(id).addEventListener("change", () => jskPost("config", jskParams())));
 const jskPick = wireBrowse("jsk", { title: "Vidéo SER à rendre (JSK)", exts: [".ser"] });
 $("jsk-replay").addEventListener("click", () => {
@@ -723,8 +771,10 @@ async function jskRefresh() {
     const p = s.progress || {};
     const what = !s.mode ? "arrêté" : s.mode === "replay" ? "⏺ rendu SER" : s.recording ? "⏺ live, enregistrement" : "▶ aperçu (sans enregistrement)";
     $("jsk-status").textContent = `${what} — ${p.frames || 0}` +
-      (p.total ? "/" + p.total : "") + ` frames` + (p.written ? `, ${p.written} écrites` : "") + (s.out ? ` → ${s.out}` : "");
+      (p.total ? "/" + p.total : "") + ` frames` + (p.written ? `, ${p.written} écrites` : "") +
+      (p.ms != null ? ` · ${p.ms} ms/image` : "") + (s.out ? ` → ${s.out}` : "");
     $("jsk-live").textContent = s.mode === "live" && s.recording ? "⏸ Arrêter l'enregistrement" : "⏺ Enregistrer";
+    if (jskBits() !== jskShownBits) jskShowWeights();   // 12 / 16 bits (ClearHDR, SER)
     if (p.frames > 0) $("jsk-image").src = "/api/jsk/image.jpg?t=" + Date.now();
   } catch (e) {}
 }
@@ -759,6 +809,18 @@ $("gx-preset").addEventListener("change", async () => {
   const r = await galaxyPost("preset", { preset: parseInt($("gx-preset").value) });
   gxShowParams(r.params);
 });
+// Fusion HDR par image avant l'empilement du Live (comme Rpicamera2)
+const gxWeights = [100, 100, 100, 100, 100, 100, 100, 100];
+const gxSendFusion = () => galaxyPost("config", { fusion_levels: parseInt($("gx-lv").value),
+  fusion_weights: gxWeights.slice(0, parseInt($("gx-lv").value)) });
+function gxShowFusion() {
+  const n = parseInt($("gx-lv").value);
+  $("gx-lv-v").textContent = n === 1 ? "1 (coupée)" : n;
+  hdrWeightRows($("gx-weights"), gxWeights, n, camBits(), gxSendFusion);
+}
+$("gx-lv").addEventListener("input", gxShowFusion);
+$("gx-lv").addEventListener("change", gxSendFusion);
+gxShowFusion();
 $("gx-live").addEventListener("click", () => galaxyPost("source/live"));
 $("gx-stop").addEventListener("click", () => galaxyPost("stop"));
 const gxPick = wireBrowse("gx", { title: "Image à filtrer (Galaxy)", exts: [".png", ".jpg", ".jpeg", ".tif", ".tiff", ".fits", ".fit"] });
@@ -783,6 +845,9 @@ async function galaxySync() {
     const s = await api("/api/galaxy/status");
     $("gx-preset").value = String(s.preset);
     gxShowParams(s.params);
+    $("gx-lv").value = s.fusion_levels;
+    (s.fusion_weights || []).forEach((w, i) => { gxWeights[i] = w; });
+    gxShowFusion();
   } catch (e) {}
 }
 let gxLastPasses = -1;

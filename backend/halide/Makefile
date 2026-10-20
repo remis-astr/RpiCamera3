@@ -10,10 +10,14 @@ GEN_DIR   := generated
 
 .PHONY: all clean benchmark
 
-all: $(GEN_DIR)/jsk_pipeline.a $(GEN_DIR)/denoise_med3x3.a $(GEN_DIR)/guided_filter.a $(GEN_DIR)/lucky_raw.a $(GEN_DIR)/lucky_score.a $(GEN_DIR)/lucky_stack.a $(GEN_DIR)/ncc_align_hal.a $(GEN_DIR)/galaxy_vessel_hal.a jsk_halide.so
+all: $(GEN_DIR)/jsk_pipeline.a $(GEN_DIR)/jsk_tonemap.a $(GEN_DIR)/denoise_med3x3.a $(GEN_DIR)/guided_filter.a $(GEN_DIR)/lucky_raw.a $(GEN_DIR)/lucky_score.a $(GEN_DIR)/lucky_stack.a $(GEN_DIR)/ncc_align_hal.a $(GEN_DIR)/galaxy_vessel_hal.a jsk_halide.so
 
 # ─── Étape 1 : compiler les generator executables ─────────────────────────────
 $(BUILD_DIR)/jsk_gen: jsk_pipeline.cpp | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $< $(HALIDE_DIR)/lib/libHalide_GenGen.a \
+	    $(LDFLAGS) -o $@
+
+$(BUILD_DIR)/jsk_tonemap_gen: jsk_tonemap_pipeline.cpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) $< $(HALIDE_DIR)/lib/libHalide_GenGen.a \
 	    $(LDFLAGS) -o $@
 
@@ -84,6 +88,19 @@ $(GEN_DIR)/jsk_pipeline.a: $(BUILD_DIR)/jsk_gen | $(GEN_DIR)
 	touch $(GEN_DIR)/jsk_pipeline.a
 	@echo "==> Fichiers générés :"
 	ls -lh $(GEN_DIR)/
+
+# ─── Étape 2a' : JSK accumulation + fusion HDR par LUT ───────────────────────
+$(GEN_DIR)/jsk_tonemap.a: $(BUILD_DIR)/jsk_tonemap_gen | $(GEN_DIR)
+	@echo "==> Génération AOT jsk_accum (fenêtre / EMA / cumul, float32)"
+	LD_LIBRARY_PATH=$(HALIDE_DIR)/lib $(BUILD_DIR)/jsk_tonemap_gen \
+	    -g jsk_accum -o $(GEN_DIR) -f jsk_accum_hal target=$(TARGET)
+	@echo "==> Génération AOT jsk_blend (EMA des traînées, float32)"
+	LD_LIBRARY_PATH=$(HALIDE_DIR)/lib $(BUILD_DIR)/jsk_tonemap_gen \
+	    -g jsk_blend -o $(GEN_DIR) -f jsk_blend_hal target=$(TARGET)
+	@echo "==> Génération AOT jsk_tonemap (noir + LUT 16→8 bits)"
+	LD_LIBRARY_PATH=$(HALIDE_DIR)/lib $(BUILD_DIR)/jsk_tonemap_gen \
+	    -g jsk_tonemap -o $(GEN_DIR) -f jsk_tonemap_hal target=$(TARGET)
+	touch $(GEN_DIR)/jsk_tonemap.a
 
 # ─── Étape 2b : générer le code AOT médiane 3×3 ──────────────────────────────
 $(GEN_DIR)/denoise_med3x3.a: $(BUILD_DIR)/denoise_gen | $(GEN_DIR)
@@ -200,7 +217,7 @@ $(GEN_DIR)/lucky_stack.a: $(BUILD_DIR)/stack_gen | $(GEN_DIR)
 	@echo "==> 6 variantes de stacking/calibration générées"
 
 # ─── Étape 3 : créer le .so Python-callable ──────────────────────────────────
-jsk_halide.so: $(GEN_DIR)/jsk_pipeline.a $(GEN_DIR)/denoise_med3x3.a $(GEN_DIR)/guided_filter.a $(GEN_DIR)/lucky_raw.a $(GEN_DIR)/lucky_score.a $(GEN_DIR)/lucky_stack.a $(GEN_DIR)/ncc_align_hal.a $(GEN_DIR)/galaxy_vessel_hal.a jsk_wrapper.cpp
+jsk_halide.so: $(GEN_DIR)/jsk_pipeline.a $(GEN_DIR)/jsk_tonemap.a $(GEN_DIR)/denoise_med3x3.a $(GEN_DIR)/guided_filter.a $(GEN_DIR)/lucky_raw.a $(GEN_DIR)/lucky_score.a $(GEN_DIR)/lucky_stack.a $(GEN_DIR)/ncc_align_hal.a $(GEN_DIR)/galaxy_vessel_hal.a jsk_wrapper.cpp
 	$(CXX) -std=c++17 -O2 -shared -fPIC \
 	    -I$(HALIDE_DIR)/include \
 	    -I$(GEN_DIR) \
@@ -209,6 +226,9 @@ jsk_halide.so: $(GEN_DIR)/jsk_pipeline.a $(GEN_DIR)/denoise_med3x3.a $(GEN_DIR)/
 	    $(GEN_DIR)/jsk_pipeline_mean3.a \
 	    $(GEN_DIR)/jsk_pipeline_med2.a \
 	    $(GEN_DIR)/jsk_pipeline_bypass.a \
+	    $(GEN_DIR)/jsk_accum_hal.a \
+	    $(GEN_DIR)/jsk_blend_hal.a \
+	    $(GEN_DIR)/jsk_tonemap_hal.a \
 	    $(GEN_DIR)/denoise_med3x3.a \
 	    $(GEN_DIR)/guided_filter.a \
 	    $(GEN_DIR)/lucky_preprocess_hal.a \

@@ -8,9 +8,10 @@ dans un MP4. Deux usages :
     et en produit un MP4 HDR+débruité ("re-rendu" d'une capture).
 Un aperçu JPEG de la dernière frame traitée est aussi exposé pour l'UI.
 
-Le processeur attend du vrai 12-bit (0-4095). Chemin live : le flux raw est
-MSB-justifié ×16 → on descend (>> (16-bits)). Rejeu SER : les valeurs sont
-déjà vraies à la profondeur du header → on monte vers 12-bit (<< (12-bits)).
+Le processeur travaille sur l'échelle 16 bits. Chemin live : le flux raw y est
+déjà (12 bits justifié MSB, ou ClearHDR vrai 16 bits), noir du profil capteur.
+Rejeu SER : les valeurs sont vraies à la profondeur du header → on monte
+(<< (16-bits)) ; noir estimé sur la première image.
 """
 from __future__ import annotations
 
@@ -38,7 +39,8 @@ class JSKController:
         self.mode: str | None = None
         self.last_jpeg: bytes | None = None
         self.progress = {"frames": 0, "written": 0, "total": 0}
-        self._shift = 4   # 16-12 ; ajusté selon la source au démarrage
+        self._src_bits = 12   # profondeur réelle de la source (FITS)
+        self._jpeg_for = None   # image dont last_jpeg est l'encodage (aperçu paresseux)
         self._writer = None            # cv2.VideoWriter du MP4 de sortie
         self.out_path = None
         # Live : aperçu seul (régler en voyant l'effet) ou aperçu + MP4 ;
@@ -49,9 +51,7 @@ class JSKController:
 
     def configure(self, **kwargs) -> None:
         p = self.processor
-        for k in ("stack_count", "hdr_method", "hdr_bits_clip", "denoise_type", "denoise_strength"):
-            if k in kwargs and kwargs[k] is not None:
-                setattr(p, k, kwargs[k])
+        p.configure(**kwargs)
         if any(k in kwargs for k in ("color_enabled", "r_gain", "g_gain", "b_gain", "contrast")):
             p.set_color(**{k: kwargs[k] for k in ("color_enabled", "r_gain", "g_gain", "b_gain", "contrast")
                            if k in kwargs and kwargs[k] is not None})
@@ -75,9 +75,9 @@ class JSKController:
             raise RuntimeError("JSK déjà actif")
         self._reset()
         self.recording = record
-        # Flux live toujours sur 16 bits (12 bits justifié MSB, ou ClearHDR
-        # vrai 16 bits à la même échelle) : → 12 bits pour le processeur.
-        self._shift = 4
+        # Flux live déjà sur l'échelle 16 bits (12 bits ×16 ou ClearHDR)
+        self.processor.black = float(camera.profile.black_level or 0)
+        self._src_bits = camera.raw_bits
         self.mode = "live"
         self._fps = fps
         self._thread = threading.Thread(target=self._live_loop, args=(camera,),
@@ -90,9 +90,11 @@ class JSKController:
             while not stop.is_set():
                 arr, meta = camera.capture_raw_array()
                 self._last_meta = meta
-                self.processor.add_raw_frame((arr >> self._shift).astype(np.uint16) if self._shift else arr)
+                t0 = time.perf_counter()
+                self.processor.add_raw_frame(arr)
                 self.progress["frames"] += 1
                 rgb = self.processor.process_current()
+                self._timing(t0)
                 if rgb is not None:
                     if self.recording and self._writer is None:
                         self._open_writer(rgb.shape[1], rgb.shape[0], self._fps)
@@ -124,21 +126,25 @@ class JSKController:
             with SerReader(ser_path) as r:
                 self.progress["total"] = r.n_frames
                 # Un SER stocke les VRAIES valeurs à sa profondeur (pas de
-                # MSB-justification). JSK veut du 12-bit → on met à l'échelle
-                # VERS LE HAUT : un SER 8-bit (0-255) devient 0-4080 (×16), un
-                # SER 12-bit reste tel quel. (Le chemin live, lui, descend : la
-                # caméra livre du MSB-justifié 16-bit.)
-                up = max(0, 12 - r.header.bit_depth)
+                # MSB-justification) : on monte sur l'échelle 16 bits du moteur.
+                # Noir inconnu (pas dans l'en-tête) : 0,5e centile de la 1re
+                # image, plafonné au noir IMX585 (3200 sur 16 bits).
+                self._src_bits = r.header.bit_depth
+                up = max(0, 16 - r.header.bit_depth)
                 for i in range(r.n_frames):
                     if stop.is_set():
                         break
                     frame = r.frame(i)
                     if frame.ndim == 3:   # SER couleur : pas d'entrée RAW pour JSK
                         break
-                    f12 = (frame.astype(np.uint16) << up) if up else frame.astype(np.uint16)
-                    self.processor.add_raw_frame(f12)
+                    f16 = (frame.astype(np.uint16) << up) if up else frame.astype(np.uint16)
+                    if i == 0:
+                        self.processor.black = min(3200.0, float(np.percentile(f16, 0.5)))
+                    t0 = time.perf_counter()
+                    self.processor.add_raw_frame(f16)
                     self.progress["frames"] = i + 1
                     rgb = self.processor.process_current()
+                    self._timing(t0)
                     if rgb is not None:
                         if self._writer is None:
                             self._open_writer(rgb.shape[1], rgb.shape[0], self._fps)
@@ -150,23 +156,38 @@ class JSKController:
             if self._thread is threading.current_thread():
                 self.mode = None
 
+    def _timing(self, t0: float) -> None:
+        """Temps de traitement par image (accumulation → RGB), lissé."""
+        ms = (time.perf_counter() - t0) * 1000
+        prev = self.progress.get("ms")
+        self.progress["ms"] = round(ms if prev is None else 0.9 * prev + 0.1 * ms, 1)
+
     # ── Écriture vidéo + aperçu ──────────────────────────────────────────
     def set_recording(self, on: bool) -> None:
         """Démarre/arrête l'enregistrement MP4 pendant un live (aperçu continu)."""
         self.recording = bool(on)
 
     def _emit(self, rgb: np.ndarray) -> None:
-        """Écrit une frame traitée dans le MP4 (si enregistrement) et met à
-        jour l'aperçu JPEG."""
+        """Écrit une frame traitée dans le MP4 (si enregistrement). L'aperçu
+        JPEG est encodé à la demande (jpeg()) : 91 ms par image en 4K, payés
+        seulement quand l'interface regarde."""
         self.last_rgb = rgb
-        bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
         if self._writer is not None:
-            self._writer.write(bgr)
+            self._writer.write(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
             self.progress["written"] += 1
-        ok, buf = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 85])
-        if ok:
-            with self._lock:
-                self.last_jpeg = buf.tobytes()
+
+    def jpeg(self) -> bytes | None:
+        """JPEG de la dernière image traitée, encodé une fois par image."""
+        rgb = self.last_rgb
+        if rgb is None:
+            return None
+        with self._lock:
+            if self._jpeg_for is not rgb:
+                ok, buf = cv2.imencode(".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR),
+                                       [cv2.IMWRITE_JPEG_QUALITY, 85])
+                if ok:
+                    self.last_jpeg, self._jpeg_for = buf.tobytes(), rgb
+            return self.last_jpeg
 
     def save(self, formats=("png", "fits")) -> dict:
         """PNG = image traitée affichée ; FITS = image RAW empilée linéaire
@@ -182,16 +203,19 @@ class JSKController:
         if "fits" in formats:
             from types import SimpleNamespace
 
-            from backend.capture.fits_writer import write_fits
-            raw = self.processor._current_raw_mean()
+            from backend.capture.fits_writer import true_values, write_fits
+            raw = self.processor.current_raw_mean()
             if raw is None:
                 raise RuntimeError("aucune image RAW à sauver")
             m = self._last_meta
+            bits = self._src_bits
             meta = SimpleNamespace(
                 exposure_us=getattr(m, "exposure_us", 0), gain=getattr(m, "gain", 0.0),
-                bayer=getattr(m, "bayer", "RGGB"), sensor=getattr(m, "sensor", "imx585"), bits=12)
+                hcg=getattr(m, "hcg", None), e_per_unit=getattr(m, "e_per_unit", None),
+                bayer=getattr(m, "bayer", "RGGB"), sensor=getattr(m, "sensor", "imx585"), bits=bits)
             path = self.storage.stack_path("jsk", "fits")
-            path.write_bytes(write_fits(raw, meta))
+            path.write_bytes(write_fits(true_values(raw, bits), meta,
+                                        black_level=round(self.processor.black) >> (16 - bits)))
             out["fits"] = str(path.relative_to(self.storage.base))
         return out
 
@@ -200,8 +224,10 @@ class JSKController:
         return {"mode": self.mode, "active": self.mode is not None, "recording": self.recording,
                 "progress": dict(self.progress),
                 "out": None if self.out_path is None else str(self.out_path.relative_to(self.storage.base)),
-                "params": {"stack_count": p.stack_count, "hdr_method": p.hdr_method,
-                           "hdr_bits_clip": p.hdr_bits_clip, "denoise_type": p.denoise_type}}
+                "params": {"accum_mode": p.accum_mode, "stack_count": p.stack_count,
+                           "ema_enabled": p.ema_enabled, "ema_alpha": p.ema_alpha, "src_bits": self._src_bits, "hdr_levels": p.hdr_levels,
+                           "hdr_weights": p.hdr_weights[:p.hdr_levels], "black": p.black,
+                           "denoise_type": p.denoise_type, "denoise_strength": p.denoise_strength}}
 
     def release(self) -> None:
         """Libère les tampons d'empilement (mode cumulatif) — appelé quand un
@@ -222,6 +248,7 @@ class JSKController:
         self.processor.clear_buffer()
         self._close_writer()
         self.last_jpeg = None
+        self._jpeg_for = None
         self.last_rgb = None
         self.out_path = None
         self.progress = {"frames": 0, "written": 0, "total": 0}

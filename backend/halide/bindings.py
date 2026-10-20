@@ -95,67 +95,52 @@ def ls_stack_kappa_frame(stacked_p: np.ndarray, cnt: np.ndarray, m2_p: np.ndarra
     return stacked_out, cnt_out, m2_out
 
 
-# JSK Live — HDR single-frame + débruitage (déjà compilés dans le .so).
+# JSK Live — accumulation RAW, fusion HDR par LUT, médiane 3×3.
 _U16 = ctypes.POINTER(ctypes.c_uint16)
 _U8 = ctypes.POINTER(ctypes.c_uint8)
-_jsk_hdr3_args = [_U16, _U8, ctypes.c_int, ctypes.c_int,
-                  ctypes.c_int, ctypes.c_int, ctypes.c_int,   # r,g,b gains ×256
-                  ctypes.c_int, ctypes.c_int, ctypes.c_int]   # w0,w1,w2
-_lib.jsk_hdr_median3.restype = ctypes.c_int
-_lib.jsk_hdr_median3.argtypes = _jsk_hdr3_args
-_lib.jsk_hdr_mean3.restype = ctypes.c_int
-_lib.jsk_hdr_mean3.argtypes = _jsk_hdr3_args
-_lib.jsk_hdr_median2.restype = ctypes.c_int
-_lib.jsk_hdr_median2.argtypes = [_U16, _U8, ctypes.c_int, ctypes.c_int,
-                                  ctypes.c_int, ctypes.c_int, ctypes.c_int,
-                                  ctypes.c_int, ctypes.c_int]   # w0,w1 seulement
+_lib.jsk_accum.restype = ctypes.c_int
+_lib.jsk_accum.argtypes = [_P, _U16, _U16, _P, ctypes.c_int, ctypes.c_int,
+                           ctypes.c_float, ctypes.c_float, ctypes.c_float]
+_lib.jsk_blend.restype = ctypes.c_int
+_lib.jsk_blend.argtypes = [_P, _P, _P, ctypes.c_int, ctypes.c_int, ctypes.c_float, ctypes.c_float]
+_lib.jsk_tonemap.restype = ctypes.c_int
+_lib.jsk_tonemap.argtypes = [_P, _U8, _U8, ctypes.c_int, ctypes.c_int, ctypes.c_float, ctypes.c_float]
 _lib.jsk_denoise_median3x3.restype = ctypes.c_int
 _lib.jsk_denoise_median3x3.argtypes = [_U8, _U8, ctypes.c_int, ctypes.c_int]
-_lib.jsk_denoise_guided.restype = ctypes.c_int
-_lib.jsk_denoise_guided.argtypes = [_U8, _U8, ctypes.c_int, ctypes.c_int, ctypes.c_float]
-
-_JSK_HDR = {
-    ("median", 2): (_lib.jsk_hdr_median3, 3),   # 3 niveaux (bits_to_clip=2)
-    ("median", 1): (_lib.jsk_hdr_median2, 2),   # 2 niveaux
-    ("mean", 2): (_lib.jsk_hdr_mean3, 3),
-}
 
 
-def jsk_hdr(raw12: np.ndarray, method: str, bits_clip: int, weights=(100, 100, 100)):
-    """HDR single-frame + debayer (voir jsk_pipeline.cpp). raw12 : uint16
-    (H,W) en 12 bits (0-4095). Retourne RGB uint8 (H,W,3). None si la
-    combinaison (method, bits_clip) n'a pas de variante Halide."""
-    import cv2
-
-    entry = _JSK_HDR.get((method, bits_clip))
-    if entry is None:
-        return None
-    fn, n_levels = entry
-    h, w = raw12.shape
-    raw16 = np.ascontiguousarray(raw12.astype(np.uint16) << 4)  # 12-bit → CSI-2 ×16
-    out = np.empty((3, h, w), dtype=np.uint8)
-    wt = [int(weights[i]) if i < len(weights) else 100 for i in range(3)]
-    args = [raw16.ctypes.data_as(_U16), out.ctypes.data_as(_U8), w, h, 256, 256, 256]
-    args += wt[:n_levels]
-    ret = fn(*args)
+def jsk_accum(acc: np.ndarray, frame: np.ndarray, old: np.ndarray | None,
+              a: float, b: float, c: float) -> None:
+    """acc ← acc·a + frame·b − old·c, en place (float32 / uint16 (H,W),
+    C-contigus). old=None : c ignoré."""
+    h, w = acc.shape
+    if old is None:
+        old, c = frame, 0.0
+    ret = _lib.jsk_accum(acc.ctypes.data_as(_P), frame.ctypes.data_as(_U16), old.ctypes.data_as(_U16),
+                         acc.ctypes.data_as(_P), w, h, float(a), float(b), float(c))
     if ret != 0:
-        raise RuntimeError(f"jsk_hdr {method}/{bits_clip} erreur: {ret}")
-    return cv2.merge([out[0], out[1], out[2]])
+        raise RuntimeError(f"jsk_accum erreur: {ret}")
 
 
-def jsk_denoise_guided(image_rgb: np.ndarray, eps: float = 200.0) -> np.ndarray:
-    """Guided filter Halide (radius=8) sur RGB uint8 (H,W,3). Préserve les
-    bords. eps ∈ [0, 255²] : 50=minimal, 200=équilibre, 1000=agressif."""
-    import cv2
-
-    h, w = image_rgb.shape[:2]
-    in_p = np.ascontiguousarray(image_rgb.transpose(2, 0, 1))
-    out_p = np.empty((3, h, w), dtype=np.uint8)
-    ret = _lib.jsk_denoise_guided(in_p.ctypes.data_as(_U8), out_p.ctypes.data_as(_U8),
-                                   w, h, ctypes.c_float(float(eps)))
+def jsk_blend(x: np.ndarray, y: np.ndarray, a: float, b: float) -> None:
+    """x ← x·a + y·b, en place (float32 (H,W) C-contigus)."""
+    h, w = x.shape
+    ret = _lib.jsk_blend(x.ctypes.data_as(_P), y.ctypes.data_as(_P), x.ctypes.data_as(_P),
+                         w, h, float(a), float(b))
     if ret != 0:
-        raise RuntimeError(f"jsk_denoise_guided erreur: {ret}")
-    return cv2.merge([out_p[0], out_p[1], out_p[2]])
+        raise RuntimeError(f"jsk_blend erreur: {ret}")
+
+
+def jsk_tonemap(acc: np.ndarray, lut: np.ndarray, scale: float, black: float) -> np.ndarray:
+    """Bayer uint8 = lut[phase, clamp(acc·scale − black)] ; lut : (4, 65536)
+    uint8 C-contigu, phase = (y&1)·2 + (x&1)."""
+    h, w = acc.shape
+    out = np.empty((h, w), dtype=np.uint8)
+    ret = _lib.jsk_tonemap(acc.ctypes.data_as(_P), lut.ctypes.data_as(_U8), out.ctypes.data_as(_U8),
+                           w, h, float(scale), float(black))
+    if ret != 0:
+        raise RuntimeError(f"jsk_tonemap erreur: {ret}")
+    return out
 
 
 def jsk_denoise_median3x3(image_rgb: np.ndarray) -> np.ndarray:

@@ -49,6 +49,8 @@ main { flex: 1 1 auto; min-height: 0; position: relative; }
 #view-capture, #view-lucky, #view-live, #view-jsk, #view-galaxy, #view-collim, #view-polar { gap: 0.5rem; }
 #lucky-wrap, #livestk-wrap, #jsk-wrap, #gx-wrap { flex: 1; display: flex; align-items: center; justify-content: center; background: #000; border-radius: 0.4rem; overflow: hidden; }
 #lucky-stack, #livestk-stack, #jsk-image, #gx-image { max-width: 100%; max-height: 100%; object-fit: contain; }
+.ctrl label.jsk-w { display: grid; grid-template-columns: 3.2rem 1fr 2rem; align-items: center; gap: 0.3rem; font-size: 0.8rem; }
+.ctrl .jsk-w input[type=range] { height: 1.6rem; margin: 0; }
 .ctrl select { width: 100%; background: #000; color: var(--fg); border: 1px solid #333; border-radius: 0.3rem; padding: 0.4rem; }
 #lk-serfile, #gx-file, #cl-file, #cl-msel { width: 100%; background: #000; color: var(--fg); border: 1px solid #333; border-radius: 0.3rem; padding: 0.4rem; margin-bottom: 0.4rem; }
 #lk-status, #gx-status, #cl-status { font-size: 0.8rem; color: var(--accent); }

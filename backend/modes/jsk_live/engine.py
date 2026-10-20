@@ -1,19 +1,26 @@
 """Moteur JSK Live — HDR single-frame + débruitage, planétaire/lunaire.
 
 Pipeline, par appel process_current() :
-  moyenne RAW courante (accumulée frame par frame) → soustraction fond →
-  HDR single-frame (génère des frames virtuelles en retirant des bits de
-  poids fort, puis fusionne médiane/moyenne/Mertens) + debayer → débruitage
-  → LUT couleur/contraste.
+  empilement RAW 16 bits (fenêtre glissante ou cumul) → EMA optionnelle par
+  dessus (traînées esthétiques des satellites, indépendante de l'empilement) →
+  fusion HDR par LUT (noir soustrait, couleur intégrée) → debayer → débruitage.
 
-Porté quasi tel quel de Rpicamera2 (jsk_live.py) : l'utilisateur le juge
-déjà optimisé, et le chemin critique (HDR+debayer, guided filter, médiane)
-est entièrement Halide AOT dans notre .so — rien à réécrire, juste à
-rebrancher sur la couche Halide partagée (backend/halide/bindings.py).
+Fusion HDR : n versions virtuelles de l'image, écrêtées à 1, 2, 4… diaphragmes
+sous la saturation réelle (pleine échelle − noir), chacune ramenée à [0, 1],
+puis moyennées avec un poids par niveau. Le résultat ne dépend que de la
+valeur du pixel : c'est une LUT 16 bits → 8 bits recalculée à chaque réglage,
+appliquée en une passe Halide (jsk_tonemap). Une médiane des niveaux revient à
+choisir un seul niveau (ils sont toujours rangés dans le même ordre) : un poids
+de 100 sur ce niveau et 0 ailleurs donne la même chose. Mertens (fusion
+locale, non réductible à une LUT) est retiré : trop lent pour le direct.
 
-Trois modes d'accumulation RAW (avant HDR, pour que chaque frame capturée
-contribue même si le thread de traitement est occupé) : fenêtre glissante,
-EMA, cumulatif infini.
+Gains couleur et contraste (affines, ils commutent avec le debayer) sont
+intégrés à la LUT, une par position Bayer : coût nul (70 ms en 4K appliqués
+après le debayer).
+
+Tout travaille sur l'échelle 16 bits : RAW 12 bits justifié MSB (×16) ou
+ClearHDR vrai 16 bits, noir à 3200 dans les deux cas. Budget visé : < 150 ms
+par image en 4K natif (mesures dans le commit), bien moins en 1080p.
 """
 from __future__ import annotations
 
@@ -23,219 +30,175 @@ import cv2
 import numpy as np
 
 from backend.halide import bindings as hb
+from backend.processing.hdr_fusion import FULL_SCALE, MAX_LEVELS, fusion_curve
 
-# Indices méthode HDR / débruitage (conservés pour compat UI)
-HDR_METHODS = ["OFF", "Median", "Mean", "Mertens"]
-DENOISE_TYPES = ["OFF", "Bilateral", "Gaussian", "Median", "Guided"]
-_HDR_NAME = {1: "median", 2: "mean"}   # hdr_method index → clé Halide
-
-
-# ── HDR numpy (repli : Mertens, et Mean/Median hors variantes Halide) ────────
-
-def hdr_compute_numpy(raw12: np.ndarray, method: str, bits_clip: int,
-                      type_bayer: int, weights=None) -> np.ndarray:
-    """HDR single-frame numpy/cv2 → RGB uint8. `method` ∈ {Median, Mean,
-    Mertens}. Génère bits_clip+1 frames virtuelles par retrait de bits de
-    poids fort, fusionne, puis debayer."""
-    image_float = raw12.astype(np.float32)
-    n = bits_clip + 1
-    thresholds = [2 ** (12 - i) - 1 for i in range(n)]
-    imgs = [(np.clip(image_float, 0, t) / t * 255.0).astype(np.uint8) for t in thresholds]
-
-    w = [max(0, x) for x in (weights or [100] * n)[:n]]
-    w_sum = sum(w) or float(n)
-    w_norm = [x / w_sum for x in w] if sum(w) else [1.0 / n] * n
-
-    if method == "Mertens":
-        merged = cv2.createMergeMertens().process(imgs)
-        gray = np.clip(merged * 255, 0, 255).astype(np.uint8)
-    elif method == "Median":
-        gray = np.median(np.stack(imgs, axis=0), axis=0).astype(np.uint8)
-    elif method == "Mean":
-        gray = np.average(np.stack(imgs, axis=0).astype(np.float32), axis=0,
-                          weights=w_norm).astype(np.uint8)
-    else:
-        gray = (image_float / 4095.0 * 255.0).astype(np.uint8)
-    return cv2.cvtColor(gray, type_bayer)
-
-
-def hdr_bypass(raw12: np.ndarray, type_bayer: int) -> np.ndarray:
-    """HDR OFF : 12→8 bits + debayer."""
-    img8 = (raw12.astype(np.float32) / 4095.0 * 255.0).astype(np.uint8)
-    return cv2.cvtColor(img8, type_bayer)
+ACCUM_MODES = ("window", "cumul")
+DENOISE_TYPES = ["OFF", "Médiane 3×3", "Gaussien"]
 
 
 def apply_denoise(image: np.ndarray, denoise_type: int, strength: int) -> np.ndarray:
-    """0=OFF 1=Bilateral 2=Gaussian 3=Median 4=Guided(Halide)."""
-    if denoise_type == 0:
-        return image
+    """0=OFF 1=médiane 3×3 2=gaussien (force 1-3 → noyau 3, 5, 7). Médiane
+    5×5 et noyaux ≥ 9 retirés : > 150 ms par image en 4K (mesuré)."""
     if denoise_type == 1:
-        d = 5 + strength
-        s = 10 + strength * 8
-        return cv2.bilateralFilter(image, d, s, s)
+        return cv2.medianBlur(image, 3)
     if denoise_type == 2:
-        ksize = 3 + (strength // 2) * 2
-        ksize += (ksize % 2 == 0)
-        return cv2.GaussianBlur(image, (ksize, ksize), 0)
-    if denoise_type == 3:
-        return hb.jsk_denoise_median3x3(image)
-    if denoise_type == 4:
-        # eps mappé depuis strength : 1→25 (bords préservés), 5→200, 10→800
-        eps = 25.0 * (1.6 ** (strength - 1))
-        try:
-            return hb.jsk_denoise_guided(image, eps=eps)
-        except Exception:
-            d = 5 + strength
-            s = 10 + strength * 8
-            return cv2.bilateralFilter(image, d, s, s)
+        k = 1 + 2 * max(1, min(3, int(strength)))
+        return cv2.GaussianBlur(image, (k, k), 0)
     return image
 
 
 class JSKLiveProcessor:
     def __init__(self):
-        self.stack_count = 1        # 1-10 (fenêtre) ; 11 = cumulatif ∞
-        self.hdr_bits_clip = 2      # 0-3
-        self.hdr_method = 1         # 0=OFF 1=Median 2=Mean 3=Mertens
+        self.accum_mode = "window"
+        self.stack_count = 1        # fenêtre : 1-20 images
+        self.ema_enabled = False    # traînées : EMA posée sur l'empilement
+        self.ema_alpha = 0.2        # EMA : poids de la nouvelle image (0,01-0,9)
+        self.hdr_levels = 3         # 1 = linéaire, sinon niveaux espacés d'1 IL
+        self.hdr_weights = [100] * MAX_LEVELS
         self.denoise_type = 0
-        self.denoise_strength = 5
-        self.hdr_weights = [100, 100, 100, 100]
+        self.denoise_strength = 2
         self.bayer_pattern = cv2.COLOR_BayerRG2BGR
-        self.bg_offset = 0          # 0-1000 ADU 12-bit
-        # Couleur/contraste par LUT
+        self.cfa = "RGGB"           # couleurs des positions (0,0) (1,0) (0,1) (1,1)
+        self.black = 3200.0         # noir, échelle 16 bits (posé par le contrôleur)
+        self.bg_offset = 0.0        # fond retiré en plus du noir, échelle 16 bits
+        # Couleur/contraste, intégrés à la LUT de fusion
         self.color_enabled = False
         self.r_gain = self.g_gain = self.b_gain = 1.0
         self.contrast = 1.0
-        self._lut_dirty = True
-        self._lut = (None, None, None)
-        # Accumulation RAW
+        self._fusion_key = None
+        self._fusion = None
+        # Accumulation RAW (Bayer float32, échelle 16 bits)
         self._lock = threading.Lock()
-        self._raw_buf: list[np.ndarray] = []
-        self._raw_sum: np.ndarray | None = None
-        self.use_ema = False
-        self._ema: np.ndarray | None = None
-        self.use_cumul = False
-        self._cumul_sum: np.ndarray | None = None
-        self._cumul_count = 0
+        self._acc: np.ndarray | None = None
+        self._buf: list[np.ndarray] = []   # fenêtre : images en cours (uint16)
+        self._count = 0                    # cumul : nombre d'images
+        self._updates = 0                  # fenêtre : recalcul exact périodique
+        self._ema: np.ndarray | None = None  # traînées (Bayer float32, moyenne)
 
     @property
     def ready(self) -> bool:
-        if self.use_cumul:
-            return self._cumul_count > 0
-        if self.use_ema:
-            return self._ema is not None
-        return bool(self._raw_buf)
+        return self._acc is not None
+
+    def configure(self, **kw) -> None:
+        if kw.get("accum_mode") in ACCUM_MODES and kw["accum_mode"] != self.accum_mode:
+            self.accum_mode = kw["accum_mode"]
+            self.clear_buffer()
+        if kw.get("stack_count") is not None:
+            self.stack_count = max(1, min(20, int(kw["stack_count"])))
+        if kw.get("ema_enabled") is not None and bool(kw["ema_enabled"]) != self.ema_enabled:
+            self.ema_enabled = bool(kw["ema_enabled"])
+            self._ema = None   # repart de l'empilement courant
+        if kw.get("ema_alpha") is not None:
+            self.ema_alpha = max(0.01, min(0.9, float(kw["ema_alpha"])))
+        if kw.get("hdr_levels") is not None:
+            self.hdr_levels = max(1, min(MAX_LEVELS, int(kw["hdr_levels"])))
+        if kw.get("hdr_weights") is not None:
+            w = [max(0, min(100, int(v))) for v in kw["hdr_weights"]][:MAX_LEVELS]
+            self.hdr_weights = w + [100] * (MAX_LEVELS - len(w))
+        if kw.get("bg_offset") is not None:
+            self.bg_offset = max(0.0, float(kw["bg_offset"]))
+        for k in ("denoise_type", "denoise_strength"):
+            if kw.get(k) is not None:
+                setattr(self, k, int(kw[k]))
 
     def clear_buffer(self) -> None:
         with self._lock:
-            self._raw_buf = []
-            self._raw_sum = None
+            self._acc = None
+            self._buf = []
+            self._count = 0
             self._ema = None
-            self._cumul_sum = None
-            self._cumul_count = 0
 
-    def add_raw_frame(self, raw_frame: np.ndarray) -> None:
-        """Accumule une frame RAW 12-bit (main thread, O(H×W))."""
-        rf = raw_frame
-        rf_f = rf.astype(np.float32)
+    def add_raw_frame(self, frame: np.ndarray) -> None:
+        """Accumule une image RAW uint16 (H, W) sur l'échelle 16 bits."""
+        frame = np.ascontiguousarray(frame, dtype=np.uint16)
         with self._lock:
-            if self.use_cumul:
-                rf_d = rf_f.astype(np.float64)
-                if self._cumul_sum is None or self._cumul_sum.shape != rf_d.shape:
-                    self._cumul_sum = rf_d.copy()
-                    self._cumul_count = 1
+            if self._acc is not None and self._acc.shape != frame.shape:
+                self._acc, self._buf, self._count, self._ema = None, [], 0, None
+            if self._acc is None:
+                self._acc = frame.astype(np.float32)
+                self._buf = [frame] if self.accum_mode == "window" else []
+                self._count = 1
+            elif self.accum_mode == "cumul":
+                hb.jsk_accum(self._acc, frame, None, 1.0, 1.0, 0.0)
+                self._count += 1
+            else:
+                self._buf.append(frame)
+                if len(self._buf) > self.stack_count:
+                    hb.jsk_accum(self._acc, frame, self._buf.pop(0), 1.0, 1.0, 1.0)
                 else:
-                    self._cumul_sum += rf_d
-                    self._cumul_count += 1
-                return
-            if self.use_ema:
-                alpha = 2.0 / (self.stack_count + 1)
-                if self._ema is None or self._ema.shape != rf_f.shape:
-                    self._ema = rf_f.copy()
-                else:
-                    self._ema += alpha * (rf_f - self._ema)
-                return
-            # Fenêtre glissante
-            if self._raw_sum is not None and self._raw_sum.shape != rf_f.shape:
-                self._raw_sum = None
-                self._raw_buf = []
-            self._raw_buf.append(rf)
-            while len(self._raw_buf) > self.stack_count:
-                oldest = self._raw_buf.pop(0)
-                if self._raw_sum is not None:
-                    self._raw_sum -= oldest.astype(np.float32)
-            self._raw_sum = rf_f.copy() if self._raw_sum is None else self._raw_sum + rf_f
-
-    def _current_raw_mean(self) -> np.ndarray | None:
-        with self._lock:
-            if self.use_cumul:
-                if not self._cumul_count:
-                    return None
-                return np.clip(self._cumul_sum / self._cumul_count, 0, 4095).astype(np.uint16)
-            if self.use_ema:
+                    hb.jsk_accum(self._acc, frame, None, 1.0, 1.0, 0.0)
+                while len(self._buf) > self.stack_count:   # fenêtre réduite
+                    hb.jsk_accum(self._acc, self._buf.pop(0), None, 1.0, -1.0, 0.0)
+                self._updates += 1
+                if self._updates % 2000 == 0:   # ajouts/retraits float32 : dérive d'arrondi
+                    self._acc = np.sum(self._buf, axis=0, dtype=np.float32)
+            if self.ema_enabled:   # une mise à jour par image reçue
                 if self._ema is None:
-                    return None
-                return np.clip(self._ema, 0, 4095).astype(np.uint16)
-            if self._raw_sum is None or not self._raw_buf:
+                    self._ema = self._acc * np.float32(self._scale())
+                else:
+                    a = self.ema_alpha
+                    hb.jsk_blend(self._ema, self._acc, 1.0 - a, a * self._scale())
+
+    def _scale(self) -> float:
+        if self.accum_mode == "window":
+            return 1.0 / max(1, len(self._buf))
+        return 1.0 / max(1, self._count)
+
+    def _source(self) -> tuple[np.ndarray, float]:
+        """Image affichée (Bayer float32) et son facteur vers la moyenne."""
+        if self.ema_enabled and self._ema is not None:
+            return self._ema, 1.0
+        return self._acc, self._scale()
+
+    def current_raw_mean(self) -> np.ndarray | None:
+        """Image RAW affichée (empilement, ou EMA si active), uint16 sur
+        l'échelle 16 bits (FITS)."""
+        with self._lock:
+            if self._acc is None:
                 return None
-            return np.clip(self._raw_sum / len(self._raw_buf), 0, 4095).astype(np.uint16)
+            src, scale = self._source()
+            return np.clip(src * scale + 0.5, 0, FULL_SCALE).astype(np.uint16)
+
+    def _fusion_lut(self) -> np.ndarray:
+        """LUT (4, 65536) uint8 : fusion, puis contraste et gain de la couleur
+        de chaque position Bayer ; recalculée seulement si un réglage change."""
+        dark = self.black + self.bg_offset
+        color = (self.color_enabled, self.r_gain, self.g_gain, self.b_gain, self.contrast)
+        key = (self.hdr_levels, tuple(self.hdr_weights[:self.hdr_levels]), dark, color, self.cfa)
+        if key != self._fusion_key:
+            v = fusion_curve(self.hdr_levels, self.hdr_weights, FULL_SCALE - dark) * 255.0
+            luts = []
+            for ch in self.cfa:
+                x = v
+                if self.color_enabled:
+                    gain = {"R": self.r_gain, "G": self.g_gain, "B": self.b_gain}[ch]
+                    x = ((v - 128.0) * self.contrast + 128.0) * gain
+                luts.append(np.clip(np.rint(x), 0, 255).astype(np.uint8))
+            self._fusion = np.ascontiguousarray(np.stack(luts))
+            self._fusion_key = key
+        return self._fusion
 
     def process_current(self) -> np.ndarray | None:
-        """HDR → debayer → denoise → LUT sur la moyenne RAW courante."""
-        raw_mean = self._current_raw_mean()
-        if raw_mean is None:
-            return None
-
-        if self.bg_offset > 0:
-            raw_mean = np.clip(raw_mean.astype(np.int32) - self.bg_offset, 0, 4095).astype(np.uint16)
-
-        # HDR + debayer
-        if self.hdr_method == 0 or self.hdr_bits_clip == 0:
-            rgb = hdr_bypass(raw_mean, self.bayer_pattern)
-        else:
-            rgb = None
-            key = _HDR_NAME.get(self.hdr_method)
-            if key is not None:
-                try:
-                    rgb = hb.jsk_hdr(raw_mean, key, self.hdr_bits_clip, self.hdr_weights)
-                except Exception:
-                    rgb = None
-            if rgb is None:  # Mertens, ou combinaison sans variante Halide
-                rgb = hdr_compute_numpy(raw_mean, HDR_METHODS[self.hdr_method],
-                                        self.hdr_bits_clip, self.bayer_pattern, self.hdr_weights)
-
-        rgb = apply_denoise(rgb, self.denoise_type, self.denoise_strength)
-        return self._apply_color_contrast(rgb)
+        """Fusion HDR → debayer → débruitage → LUT couleur, RGB uint8."""
+        lut = self._fusion_lut()
+        with self._lock:
+            if self._acc is None:
+                return None
+            src, scale = self._source()
+            bayer8 = hb.jsk_tonemap(src, lut, scale, self.black + self.bg_offset)
+        rgb = cv2.cvtColor(bayer8, self.bayer_pattern)
+        return apply_denoise(rgb, self.denoise_type, self.denoise_strength)
 
     def process(self, raw_frame: np.ndarray) -> np.ndarray | None:
         """add_raw_frame + process_current en un appel."""
         self.add_raw_frame(raw_frame)
         return self.process_current()
 
-    # ── Couleur/contraste (LUT) ──────────────────────────────────────────
-    def _build_luts(self) -> None:
-        x = (np.arange(256, dtype=np.float32) - 128.0) * self.contrast + 128.0
-        self._lut = (
-            np.clip(x * self.r_gain, 0, 255).astype(np.uint8),
-            np.clip(x * self.g_gain, 0, 255).astype(np.uint8),
-            np.clip(x * self.b_gain, 0, 255).astype(np.uint8),
-        )
-        self._lut_dirty = False
-
-    def _apply_color_contrast(self, image: np.ndarray) -> np.ndarray:
-        if not self.color_enabled:
-            return image
-        if self._lut_dirty:
-            self._build_luts()
-        lr, lg, lb = self._lut
-        return cv2.merge([cv2.LUT(image[:, :, 0], lr),
-                          cv2.LUT(image[:, :, 1], lg),
-                          cv2.LUT(image[:, :, 2], lb)])
-
+    # ── Couleur/contraste (intégrés à la LUT de fusion) ──────────────────
     def set_color(self, **kwargs) -> None:
-        """Réglages couleur/contraste au dixième — marque les LUT à recalculer."""
+        """Réglages couleur/contraste au dixième (LUT recalculée au besoin)."""
         for k in ("r_gain", "g_gain", "b_gain", "contrast"):
             if k in kwargs:
                 setattr(self, k, max(0.5, min(2.0, float(kwargs[k]))))
-                self._lut_dirty = True
         if "color_enabled" in kwargs:
             self.color_enabled = bool(kwargs["color_enabled"])

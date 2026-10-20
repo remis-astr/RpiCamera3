@@ -297,27 +297,31 @@
     </div>
     <aside class="controls">
       <div class="ctrl">
-        <label>Empilement <span id="jsk-sc-v">1</span> frames (11=∞)</label>
-        <input type="range" id="jsk-sc" min="1" max="11" step="1" value="1">
+        <label>Empilement</label>
+        <select id="jsk-acc" title="Fenêtre : moyenne des N dernières images. Cumul : moyenne de tout depuis le départ.">
+          <option value="window">Fenêtre glissante</option><option value="cumul">Cumul (∞)</option>
+        </select>
+        <div id="jsk-win"><label>Fenêtre <span id="jsk-sc-v">1</span> images</label>
+          <input type="range" id="jsk-sc" min="1" max="20" step="1" value="1"></div>
+        <label style="margin-top:.4rem" title="Moyenne exponentielle posée sur l'empilement : les objets qui bougent (satellites, avions) laissent une traînée qui s'efface progressivement.">
+          <input type="checkbox" id="jsk-ema-on"> Traînées (EMA)</label>
+        <div id="jsk-ema" hidden><label>Nouvelle image <span id="jsk-ea-v">20</span> % <span class="pa-note" id="jsk-ea-n"></span></label>
+          <input type="range" id="jsk-ea" min="1" max="90" step="1" value="20"></div>
       </div>
       <div class="ctrl">
-        <label>HDR</label>
-        <select id="jsk-hdr">
-          <option value="1">Médiane</option><option value="2">Moyenne</option>
-          <option value="3">Mertens</option><option value="0">OFF</option>
-        </select>
-        <label style="margin-top:.4rem">Bits clippés <span id="jsk-bc-v">2</span></label>
-        <input type="range" id="jsk-bc" min="0" max="3" step="1" value="2">
+        <label title="Versions de l'image écrêtées à 0, 1, 2… diaphragmes sous la saturation (noir retiré), moyennées avec les poids ci-dessous. 1 = image linéaire.">Niveaux HDR <span id="jsk-lv-v">3</span></label>
+        <input type="range" id="jsk-lv" min="1" max="8" step="1" value="3">
+        <div id="jsk-weights"></div>
+        <label style="margin-top:.4rem" title="Retiré en plus du noir du capteur (lueur de fond, pollution lumineuse)">Fond retiré <span id="jsk-bg-v">0</span> ADU</label>
+        <input type="range" id="jsk-bg" min="0" max="400" step="5" value="0">
       </div>
       <div class="ctrl">
         <label>Débruitage</label>
         <select id="jsk-dn">
-          <option value="0">OFF</option><option value="4">Guided (Halide)</option>
-          <option value="3">Médiane</option><option value="1">Bilatéral</option>
-          <option value="2">Gaussien</option>
+          <option value="0">OFF</option><option value="1">Médiane 3×3</option><option value="2">Gaussien</option>
         </select>
-        <label style="margin-top:.4rem">Force <span id="jsk-ds-v">5</span></label>
-        <input type="range" id="jsk-ds" min="1" max="10" step="1" value="5">
+        <div id="jsk-ds-wrap" hidden><label style="margin-top:.4rem">Force <span id="jsk-ds-v">2</span></label>
+          <input type="range" id="jsk-ds" min="1" max="3" step="1" value="2"></div>
       </div>
       <div class="ctrl">
         <label><input type="checkbox" id="jsk-col"> Couleur / contraste</label>
@@ -361,6 +365,12 @@
         <div class="pick"><button class="btn" id="gx-browse">📂 Parcourir…</button><span class="pick-name" id="gx-picked">aucune image choisie</span></div>
         <button class="btn" id="gx-load">Charger</button>
       </fieldset>
+      <div class="ctrl">
+        <label title="Comme Rpicamera2 : chaque image RAW est fusionnée (versions écrêtées à 0, 1, 2… diaphragmes sous la saturation, moyennées avec ces poids) AVANT l'empilement du Live Stack. Fait ressortir vite les galaxies. Vaut pour les images suivantes ; l'onglet Live affiche alors cet empilement fusionné.">Fusion HDR par image <span id="gx-lv-v">3</span></label>
+        <input type="range" id="gx-lv" min="1" max="8" step="1" value="3">
+        <div id="gx-weights"></div>
+        <p class="pa-note">Appliquée avant l'empilement du Live Stack, tant que Galaxy le suit.</p>
+      </div>
       <div class="ctrl">
         <label>Type de galaxie (preset)</label>
         <select id="gx-preset">

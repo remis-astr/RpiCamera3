@@ -18,6 +18,9 @@
 #include "generated/jsk_pipeline_med3.h"
 #include "generated/jsk_pipeline_mean3.h"
 #include "generated/jsk_pipeline_med2.h"
+#include "generated/jsk_accum_hal.h"
+#include "generated/jsk_blend_hal.h"
+#include "generated/jsk_tonemap_hal.h"
 #include "generated/denoise_med3x3.h"
 #include "generated/guided_filter.h"
 #include "generated/lucky_preprocess_hal.h"
@@ -140,6 +143,38 @@ int jsk_denoise_median3x3(uint8_t* input, uint8_t* output, int w, int h)
     HBuf8c in_buf(input,  w, h);
     HBuf8c out_buf(output, w, h);
     return denoise_med3x3(in_buf, out_buf);
+}
+
+/**
+ * JSK accumulation Bayer float32 : out = acc·a + frame·b − old·c (out peut
+ * être acc). Fenêtre glissante a=b=c=1 ; EMA a=1−α, b=α, c=0 ; cumul c=0.
+ */
+int jsk_accum(float* acc, uint16_t* frame, uint16_t* old, float* out,
+              int w, int h, float a, float b, float c)
+{
+    HBufF2 acc_buf(acc, w, h), out_buf(out, w, h);
+    Halide::Runtime::Buffer<uint16_t, 2> f_buf(frame, w, h), o_buf(old, w, h);
+    return jsk_accum_hal(acc_buf, f_buf, o_buf, a, b, c, out_buf);
+}
+
+/** JSK EMA des traînées : out = x·a + y·b (float32 Bayer, out peut être x). */
+int jsk_blend(float* x, float* y, float* out, int w, int h, float a, float b)
+{
+    HBufF2 x_buf(x, w, h), y_buf(y, w, h), out_buf(out, w, h);
+    return jsk_blend_hal(x_buf, y_buf, a, b, out_buf);
+}
+
+/**
+ * JSK fusion HDR : out = lut[clamp(acc·scale − black, 0, 65535)], Bayer uint8.
+ * lut : 4 × 65536 uint8 (une table par position Bayer (y&1)·2 + (x&1) : fusion
+ * pondérée des niveaux, gains couleur et contraste, calculée en Python).
+ */
+int jsk_tonemap(float* acc, uint8_t* lut, uint8_t* out, int w, int h, float scale, float black)
+{
+    HBufF2 acc_buf(acc, w, h);
+    Halide::Runtime::Buffer<uint8_t, 2> lut_buf(lut, 65536, 4);
+    HBuf8c out_buf(out, w, h);
+    return jsk_tonemap_hal(acc_buf, lut_buf, scale, black, out_buf);
 }
 
 // =============================================================================

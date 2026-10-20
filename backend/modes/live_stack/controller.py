@@ -114,6 +114,33 @@ class LiveStackController:
         # touche que l'aperçu/PNG, jamais le stack ni le FITS linéaires)
         self.stretch = StretchParams()
         self.progress = {"seen": 0, "stacked": 0, "rejected": 0, "total": 0}
+        # Fusion HDR par image RAW avant empilement, posée par le mode Galaxy
+        # quand il suit le Live (comme Rpicamera2) : (niveaux, poids) ou None.
+        self.frame_fusion: tuple[int, tuple[int, ...]] | None = None
+        self._fusion_key = None
+        self._fusion_lut: np.ndarray | None = None
+        self._src_black16 = 0.0   # noir de la source en cours, échelle 16 bits
+        self._src_shift = 0       # décalage source → échelle 16 bits
+
+    def set_frame_fusion(self, levels: int | None, weights=()) -> None:
+        """Active (≥ 2 niveaux) ou coupe la fusion par image. Elle vaut pour
+        les images suivantes : l'empilement en cours n'est pas recommencé."""
+        self.frame_fusion = (int(levels), tuple(int(w) for w in weights)) if levels and levels >= 2 else None
+
+    def _fuse(self, frame: np.ndarray) -> np.ndarray:
+        """Image RAW Bayer (H, W) → même format, fusion HDR appliquée."""
+        ff = self.frame_fusion
+        if ff is None or frame.ndim != 2:
+            return frame
+        key = (ff, self._src_black16)
+        if key != self._fusion_key:
+            from backend.processing.hdr_fusion import frame_fusion_lut16
+            self._fusion_lut = frame_fusion_lut16(ff[0], ff[1], self._src_black16)
+            self._fusion_key = key
+        s = self._src_shift
+        v16 = (frame.astype(np.uint16) << s) if s else frame
+        out = self._fusion_lut[v16]
+        return (out >> s) if s else out
 
     # ── Moteur ───────────────────────────────────────────────────────────
     # "rpicamera3" : moteur Python d'origine (débayérisage + alignement
@@ -142,6 +169,7 @@ class LiveStackController:
             self.use_engine("multicam", bayer=camera.bayer_pattern,
                             black16=float(camera.profile.black_level))
         self._reset()
+        self._src_black16, self._src_shift = float(camera.profile.black_level or 0), 0
         self.mode = "live"
         self._thread = threading.Thread(target=self._live_loop, args=(camera,),
                                         daemon=True, name="live-stack")
@@ -152,7 +180,7 @@ class LiveStackController:
         try:
             while not stop.is_set():
                 arr, _meta = camera.capture_raw_array()
-                state = self.engine.add_frame(arr)
+                state = self.engine.add_frame(self._fuse(arr))
                 self._update(state)
         except Exception:
             log.exception("Boucle Live Stack interrompue")
@@ -176,6 +204,7 @@ class LiveStackController:
         elif bl_scale is not None:
             self.engine = LiveStackEngine(self.config, bl_scale=bl_scale)
         self._reset()
+        _, self._src_black16, self._src_shift = _replay_bayer_info(src)
         self.mode = "replay"
         self._thread = threading.Thread(target=self._replay_loop, args=(Path(path),),
                                         daemon=True, name="live-replay")
@@ -192,7 +221,7 @@ class LiveStackController:
                             break
                         frame = r.frame(i)
                         state = (self.engine.add_rgb(frame.astype(np.float32)) if frame.ndim == 3
-                                 else self.engine.add_frame(frame.astype(np.uint16)))
+                                 else self.engine.add_frame(self._fuse(frame.astype(np.uint16))))
                         self._update(state)
             elif path.is_dir():   # dossier de poses FITS/DNG (ciel profond)
                 files = pose_files(path)
@@ -202,7 +231,7 @@ class LiveStackController:
                         break
                     data = read_pose(f)
                     if data.ndim == 2:   # mono/Bayer → traité comme RAW
-                        state = self.engine.add_frame(data.astype(np.uint16))
+                        state = self.engine.add_frame(self._fuse(data.astype(np.uint16)))
                     else:
                         state = self.engine.add_rgb(data.astype(np.float32))
                     self._update(state)
@@ -269,7 +298,9 @@ class LiveStackController:
                 "accepted": self.engine.accepted, "rejected": self.engine.rejected,
                 "engine": self.engine_name,
                 "report": getattr(self.engine, "last_report", None),
-                "stretch": self.stretch.as_dict()}
+                "stretch": self.stretch.as_dict(),
+                "frame_fusion": None if self.frame_fusion is None else
+                {"levels": self.frame_fusion[0], "weights": list(self.frame_fusion[1])}}
 
     def release(self) -> None:
         """Libère le moteur (accumulateurs, processus Node du moteur

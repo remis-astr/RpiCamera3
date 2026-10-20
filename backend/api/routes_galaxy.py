@@ -34,6 +34,9 @@ class GalaxyParams(BaseModel):
     enhancement: float | None = Field(None, ge=0.0, le=5.0)
     usm_strength: float | None = Field(None, ge=0.0, le=5.0)
     n_scales: int | None = Field(None, ge=2, le=6)
+    # Fusion HDR par image avant empilement (suivi du Live) ; 1 = coupée
+    fusion_levels: int | None = Field(None, ge=1, le=8)
+    fusion_weights: list[int] | None = Field(None, max_length=8)
 
 
 class PresetBody(BaseModel):
@@ -48,6 +51,8 @@ class FileBody(BaseModel):
 async def config(body: GalaxyParams, request: Request) -> JSONResponse:
     ctrl = _controller(request)
     ctrl.configure(**body.model_dump())
+    if body.fusion_levels is not None or body.fusion_weights is not None:
+        ctrl.set_fusion(body.fusion_levels, body.fusion_weights)
     return JSONResponse({"ok": True, "params": ctrl.params()})
 
 

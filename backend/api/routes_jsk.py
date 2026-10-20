@@ -1,6 +1,7 @@
 """Routes du mode JSK Live — HDR single-frame + débruitage."""
 from __future__ import annotations
 
+import asyncio
 from typing import Literal
 
 from fastapi import APIRouter, Request
@@ -25,11 +26,15 @@ def _controller(request: Request) -> JSKController:
 
 
 class JSKParams(BaseModel):
-    stack_count: int = Field(1, ge=1, le=11)       # 11 = cumulatif ∞
-    hdr_method: int = Field(1, ge=0, le=3)         # 0=OFF 1=Median 2=Mean 3=Mertens
-    hdr_bits_clip: int = Field(2, ge=0, le=3)
-    denoise_type: int = Field(0, ge=0, le=4)       # 0=OFF..4=Guided
-    denoise_strength: int = Field(5, ge=1, le=10)
+    accum_mode: Literal["window", "cumul"] = "window"
+    stack_count: int = Field(1, ge=1, le=20)       # fenêtre glissante
+    ema_enabled: bool = False                      # traînées : EMA sur l'empilement
+    ema_alpha: float = Field(0.2, ge=0.01, le=0.9)  # EMA : poids de la nouvelle image
+    hdr_levels: int = Field(3, ge=1, le=8)         # 1 = linéaire ; niveaux à 1 IL d'écart
+    hdr_weights: list[int] | None = Field(None, max_length=8)   # 0-100 par niveau
+    bg_offset: float | None = Field(None, ge=0, le=20000)       # fond en plus du noir, ADU16
+    denoise_type: int = Field(0, ge=0, le=2)       # 0=OFF 1=médiane 3×3 2=gaussien
+    denoise_strength: int = Field(2, ge=1, le=3)   # gaussien : noyau 3, 5, 7
     # Couleur/contraste par LUT (None = inchangé)
     color_enabled: bool | None = None
     r_gain: float | None = Field(None, ge=0.5, le=2.0)
@@ -123,7 +128,7 @@ async def status(request: Request) -> JSONResponse:
 
 @router.get("/image.jpg")
 async def image_jpg(request: Request) -> Response:
-    jpeg = _controller(request).last_jpeg
+    jpeg = await asyncio.get_event_loop().run_in_executor(None, _controller(request).jpeg)
     if jpeg is None:
         return Response(status_code=404)
     return Response(content=jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})

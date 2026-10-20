@@ -9,6 +9,12 @@ sources :
   - **fichier** : une image de la galerie (PNG/JPG 8 ou 16 bits, FITS mono
     ou RGB) — les sources non 8-bit sont étirées comme l'affichage Live.
 
+En suivi du Live, une fusion HDR pondérée (backend/processing/hdr_fusion.py)
+est appliquée à chaque image RAW AVANT l'empilement, comme dans Rpicamera2 où
+elle faisait ressortir très vite les galaxies : Galaxy la pose sur le Live
+Stack (set_frame_fusion), qui lui sert alors de moteur d'empilement ; elle est
+retirée dès que Galaxy ne suit plus le Live.
+
 Le filtre coûte ~1 s en 1080p (bien plus en 4K) : il tourne dans un thread
 qui ne retraite que si la source ou les paramètres ont changé. Un réglage
 pendant un traitement relance simplement un passage ensuite.
@@ -89,6 +95,10 @@ class GalaxyController:
         self.passes = 0
         self.elapsed_ms = 0
         self.error: str | None = None
+        # Fusion HDR par image avant empilement (Live) : 1 niveau = coupée.
+        # Défaut de Rpicamera2 : 2 bits écrêtés, soit 3 niveaux à poids égaux.
+        self.fusion_levels = 3
+        self.fusion_weights = [100] * 8
 
     # ── Paramètres ───────────────────────────────────────────────────────
     def apply_preset(self, idx: int) -> None:
@@ -107,6 +117,24 @@ class GalaxyController:
             self._dirty = True
         self._wake.set()
 
+    def set_fusion(self, levels: int | None = None, weights=None) -> None:
+        if levels is not None:
+            self.fusion_levels = max(1, min(8, int(levels)))
+        if weights is not None:
+            w = [max(0, min(100, int(v))) for v in weights][:8]
+            self.fusion_weights = w + [100] * (8 - len(w))
+        self._push_fusion()
+
+    def _push_fusion(self) -> None:
+        """Pose (suivi du Live) ou retire la fusion sur le Live Stack."""
+        ls = self._livestack_getter() if self._livestack_getter else None
+        if ls is None:
+            return
+        if self.source == "live":
+            ls.set_frame_fusion(self.fusion_levels, self.fusion_weights[:self.fusion_levels])
+        else:
+            ls.set_frame_fusion(None)
+
     def params(self) -> dict:
         e = self.enhancer
         return {k: getattr(e, k) for k in PARAM_KEYS}
@@ -119,6 +147,7 @@ class GalaxyController:
             self._base = img
             self.before_jpeg = _jpeg(img)
             self._dirty = True
+        self._push_fusion()
         self._ensure_thread()
         self._wake.set()
 
@@ -128,6 +157,7 @@ class GalaxyController:
             self._base = None
             self._live_seen = -1
             self._live_stretch = None
+        self._push_fusion()
         self._ensure_thread()
         self._wake.set()
 
@@ -136,6 +166,7 @@ class GalaxyController:
         with self._lock:
             if self.source == "live":
                 self.source = None
+        self._push_fusion()
 
     def shutdown(self) -> None:
         self._stop.set()
@@ -156,6 +187,7 @@ class GalaxyController:
         ls = self._livestack_getter() if self._livestack_getter else None
         if ls is None:
             return
+        self._push_fusion()   # le Live Stack a pu être créé après use_live()
         n = ls.progress.get("stacked", 0)
         rgb = ls.last_rgb
         stretch = tuple(ls.stretch.as_dict().values())
@@ -239,4 +271,6 @@ class GalaxyController:
                 "size": None if base is None else [base.shape[1], base.shape[0]],
                 "live_stacked": self._live_seen if self.source == "live" else None,
                 "preset": self.preset, "params": self.params(),
+                "fusion_levels": self.fusion_levels,
+                "fusion_weights": self.fusion_weights[:self.fusion_levels],
                 "presets": [p["name"] for p in GALAXY_PRESETS]}
