@@ -1,1 +1,1 @@
-remis-astr/Multicam opt/minicam/web @ b2f71cd 2026-10-13 README: addresses of the single-WiFi setup (guidage page, Minicam UI direct and relayed, M8S)
+remis-astr/Multicam opt/minicam/web @ 2d1cbd4 2026-10-27 sensor_zone.js: ignore a server without /api/sensor_zone (Multicam pages served by Rpicamera3 got a 404 JSON body and drew a broken field)
