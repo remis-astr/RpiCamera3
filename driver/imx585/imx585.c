@@ -43,8 +43,10 @@
 #define V4L2_CID_IMX585_SHR             (V4L2_CID_USER_IMX585_BASE + 9)
 /*
  * Crop window position (crop modes only): offset of the window centre from
- * the sensor centre, in native pixels. 0/0 = the centred windows below.
- * Applied at stream start and, best effort, while streaming.
+ * the sensor centre, in native pixels of the image (positive = right/down
+ * whatever the flip: negated on a flipped axis, H_START/V_START being array
+ * positions). 0/0 = the centred windows below. Applied at stream start and,
+ * best effort, while streaming.
  */
 #define V4L2_CID_IMX585_CROP_X          (V4L2_CID_USER_IMX585_BASE + 10)
 #define V4L2_CID_IMX585_CROP_Y          (V4L2_CID_USER_IMX585_BASE + 11)
@@ -1040,15 +1042,23 @@ static u32 imx585_get_format_code(struct imx585 *imx585, u32 code)
 }
 
 /*
- * Start of a crop window for a centre offset (native pixels), clamped to the
- * array and aligned to 4 pixels so the Bayer phase never changes. A zero
- * offset gives the centred H_START/V_START values of the mode tables.
+ * Start of a crop window for a centre offset (native pixels of the image),
+ * clamped to the array and aligned to 4 pixels so the Bayer phase never
+ * changes. A zero offset gives the centred H_START/V_START values of the
+ * mode tables. The offset is negated on a flipped axis: the readout runs
+ * the other way there, while H_START/V_START stay array positions.
  */
-static void imx585_crop_start(const struct imx585_mode *mode, s32 off_x, s32 off_y,
-			      u32 *hst, u32 *vst)
+static void imx585_crop_start(struct imx585 *imx585, const struct imx585_mode *mode,
+			      s32 off_x, s32 off_y, u32 *hst, u32 *vst)
 {
-	s32 h = ((s32)IMX585_NATIVE_WIDTH - (s32)mode->width) / 2 + off_x;
-	s32 v = ((s32)IMX585_NATIVE_HEIGHT - (s32)mode->height) / 2 + off_y;
+	s32 h, v;
+
+	if (imx585->hflip->val)
+		off_x = -off_x;
+	if (imx585->vflip->val)
+		off_y = -off_y;
+	h = ((s32)IMX585_NATIVE_WIDTH - (s32)mode->width) / 2 + off_x;
+	v = ((s32)IMX585_NATIVE_HEIGHT - (s32)mode->height) / 2 + off_y;
 
 	h = clamp_t(s32, h, 0, IMX585_NATIVE_WIDTH - mode->width);
 	v = clamp_t(s32, v, 0, IMX585_NATIVE_HEIGHT - mode->height);
@@ -1078,7 +1088,7 @@ static void imx585_mode_crop(struct imx585 *imx585, const struct imx585_mode *mo
 		*r = mode->crop;
 		return;
 	}
-	imx585_crop_start(mode, imx585->crop_x_ctrl->val, imx585->crop_y_ctrl->val,
+	imx585_crop_start(imx585, mode, imx585->crop_x_ctrl->val, imx585->crop_y_ctrl->val,
 			  &hst, &vst);
 	r->left = hst;
 	r->top = vst;
@@ -1423,7 +1433,7 @@ static int imx585_set_ctrl(struct v4l2_ctrl *ctrl)
 
 		if (!mode->is_crop_mode)
 			break;
-		imx585_crop_start(mode,
+		imx585_crop_start(imx585, mode,
 				  ctrl->id == V4L2_CID_IMX585_CROP_X ? ctrl->val : imx585->crop_x_ctrl->val,
 				  ctrl->id == V4L2_CID_IMX585_CROP_Y ? ctrl->val : imx585->crop_y_ctrl->val,
 				  &hst, &vst);
