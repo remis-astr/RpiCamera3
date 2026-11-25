@@ -32,37 +32,28 @@ for i in $(seq 1 60); do
     sleep 1
 done
 
-# Fenêtre d'application Wayland, pas --kiosk : en kiosk, Chromium est en
-# plein écran dès l'ouverture et labwc le laisse sur l'écran où est la
-# souris (l'écran HDMI 2 quand il est branché). La règle labwc sur son
-# identifiant (chrome-127.0.0.1*, voir deploy/README.md) l'envoie sur
-# l'écran 7" (HDMI-A-1), sans bordure, puis le passe en plein écran.
-# Profil Chromium à part : l'UI n'hérite pas des réglages expérimentaux
-# (chrome://flags) du navigateur de l'utilisateur, qui faisaient afficher
-# une barre d'avertissement en haut de l'écran.
+# Splash : l'âge de son fichier PID est le temps écoulé depuis le début de la
+# vidéo (9 s). La fenêtre kiosk s'affiche PAR-DESSUS le splash environ 1,5 s
+# après son lancement : l'ouvrir plus tôt cacherait la fin de l'animation.
+SPLASH_PID_FILE=/tmp/sinok_splash.pid
+splash_wait() {
+    for i in $(seq 1 60); do
+        [ -f "$SPLASH_PID_FILE" ] || return 0
+        started=$(stat -c %Y "$SPLASH_PID_FILE" 2>/dev/null) || return 0
+        [ $(( $(date +%s) - started )) -ge "$1" ] && return 0
+        sleep 0.25
+    done
+}
+splash_wait 9
+
+# Fenêtre Chromium (options et raisons : open_ui.sh)
 echo "[Rpicamera3] Ouverture de l'UI en plein écran..."
-chromium \
-    --app=http://127.0.0.1:8000/ \
-    --user-data-dir="$HOME/.config/rpicamera3-kiosk" \
-    --ozone-platform=wayland \
-    --disable-session-crashed-bubble \
-    --disable-infobars \
-    --noerrdialogs \
-    --password-store=basic \
-    --check-for-update-interval=31536000 \
-    >> /home/admin/rpicamera3.log 2>&1 &
+./open_ui.sh >> /home/admin/rpicamera3.log 2>&1 &
 CHROMIUM_PID=$!
 
-# Fermer le splash (sinok-splash.service) une fois la fenêtre kiosk affichée
-# par-dessus, pour ne pas laisser voir le bureau entre les deux, et pas avant
-# la fin de son animation (8 s depuis son lancement, cf. son fichier PID).
+# Fermer le splash une fois la fenêtre affichée par-dessus, pour ne pas laisser
+# voir le bureau entre les deux.
 sleep 3
-SPLASH_PID_FILE=/tmp/sinok_splash.pid
-for i in $(seq 1 20); do
-    [ -f "$SPLASH_PID_FILE" ] || break
-    [ $(( $(date +%s) - $(stat -c %Y "$SPLASH_PID_FILE") )) -ge 9 ] && break
-    sleep 0.5
-done
 pkill -f 'sinok_splash.py|rpicamera3_splash.py' 2>/dev/null || true
 
 wait "$BACKEND_PID" "$CHROMIUM_PID"

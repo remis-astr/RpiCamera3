@@ -1,6 +1,7 @@
-"""Routes du mode Galaxy — filtre de structure sur le stack Live ou un fichier."""
+"""Routes du mode Galaxy — empilement caméra propre, suivi du stack Live, ou fichier."""
 from __future__ import annotations
 
+import asyncio
 from typing import Literal
 
 from fastapi import APIRouter, Request
@@ -8,6 +9,11 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from backend.api.routes_files import resolve_ref
+from backend.api.modes_memory import release_others
+from backend.api.routes_control import _camera_user
+from backend.api.routes_live import StretchBody
+from backend.api.routes_preview import pause_preview, resume_preview
+from backend.modes.live_stack.config import AlignmentMode, LiveStackConfig
 from backend.modes.galaxy.controller import GalaxyController
 
 router = APIRouter(prefix="/api/galaxy")
@@ -63,14 +69,70 @@ async def preset(body: PresetBody, request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "params": ctrl.params()})
 
 
+class CameraBody(BaseModel):
+    alignment_mode: Literal["none", "translation", "rotation", "affine"] = AlignmentMode.ROTATION
+    stacking_method: Literal["mean", "kappa_sigma", "winsorized"] = "mean"
+    stacking_kappa: float = Field(2.5, ge=1.0, le=5.0)
+    min_stars: int = Field(10, ge=1, le=200)
+    star_sigma: float = Field(5.0, ge=2.0, le=20.0)
+
+
+@router.post("/camera/start")
+async def camera_start(body: CameraBody, request: Request) -> JSONResponse:
+    """Empilement propre à Galaxy, indépendant de l'onglet Live Stack."""
+    app = request.app
+    ctrl = _controller(request)
+    if ctrl.mode:
+        return JSONResponse({"error": "empilement Galaxy déjà actif"}, status_code=409)
+    if getattr(app.state, "camera_error", None):
+        return JSONResponse({"error": "caméra indisponible"}, status_code=503)
+    user = _camera_user(request) or ("page Multicam" if app.state.raw_clients > 0 else None)
+    if user:
+        return JSONResponse({"error": f"caméra occupée ({user}) : l'arrêter d'abord"}, status_code=409)
+    release_others(app, "galaxy")
+    cfg = LiveStackConfig(alignment_mode=body.alignment_mode, stacking_method=body.stacking_method,
+                          stacking_kappa=body.stacking_kappa)
+    cfg.quality.min_stars = body.min_stars
+    cfg.quality.star_detection_sigma = body.star_sigma
+    pause_preview(app)
+    try:
+        ctrl.start_camera(app.state.camera, cfg)
+    except Exception as exc:
+        resume_preview(app)
+        return JSONResponse({"error": str(exc)}, status_code=500)
+    return JSONResponse({"started": "camera"})
+
+
+@router.post("/camera/stop")
+async def camera_stop(request: Request) -> JSONResponse:
+    ctrl = _controller(request)
+    if ctrl.mode is None and ctrl.source != "camera":
+        return JSONResponse({"stopped": False})
+    # stop() attend la fin de la pose (jusqu'à 10 s) : hors boucle asyncio
+    await asyncio.to_thread(ctrl.stop_camera)
+    if _camera_user(request) is None and request.app.state.raw_clients == 0:
+        resume_preview(request.app)
+    return JSONResponse({"stopped": True})
+
+
+@router.post("/stretch")
+async def stretch(body: StretchBody, request: Request) -> JSONResponse:
+    """Étirement de l'empilement propre (avant filtre)."""
+    return JSONResponse({"stretch": _controller(request).set_stretch(**body.model_dump())})
+
+
 @router.post("/source/live")
 async def source_live(request: Request) -> JSONResponse:
+    if _controller(request).mode:
+        return JSONResponse({"error": "empilement Galaxy en cours : l'arrêter d'abord"}, status_code=409)
     _controller(request).use_live()
     return JSONResponse({"source": "live"})
 
 
 @router.post("/source/file")
 async def source_file(body: FileBody, request: Request) -> JSONResponse:
+    if _controller(request).mode:
+        return JSONResponse({"error": "empilement Galaxy en cours : l'arrêter d'abord"}, status_code=409)
     path = resolve_ref(request.app, body.rel)
     if path is None or path.suffix.lower() not in _IMAGE_EXTS:
         return JSONResponse({"error": "image introuvable"}, status_code=404)
@@ -104,6 +166,7 @@ async def status(request: Request) -> JSONResponse:
     return JSONResponse(_controller(request).status())
 
 
+@router.get("/stack.jpg")   # nom attendu par le panneau d'étirement commun
 @router.get("/image.jpg")
 async def image_jpg(request: Request, before: int = 0) -> Response:
     ctrl = _controller(request)

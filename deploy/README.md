@@ -85,19 +85,25 @@ Règles labwc à ajouter dans `~/.config/labwc/rc.xml`, juste avant
 
 - le splash toujours au premier plan, pour qu'une invite du trousseau GNOME
   ouverte au démarrage passe derrière lui ;
-- l'interface (fenêtre d'application Chromium, identifiant
-  `chrome-127.0.0.1…`) envoyée sur l'écran 7" (HDMI-A-1), sans bordure, puis
-  en plein écran — même quand un second écran est branché : labwc ouvre
-  sinon les fenêtres sur l'écran où se trouve la souris, et ne déplace pas
-  une fenêtre déjà en plein écran (d'où `--app` et pas `--kiosk`).
+- l'interface (Chromium `--kiosk`, identifiant `chrome-127.0.0.1…`) sans
+  bordure. Kiosk se met lui-même en plein écran, sans les messages de
+  Chromium : **pas de `ToggleFullscreen`** ici, il l'en ferait ressortir.
+  Avec deux écrans, labwc peut ouvrir la fenêtre sur celui où est la souris.
 
 ```xml
 <windowRules>
   <windowRule identifier="rpicamera3-splash"><action name="ToggleAlwaysOnTop"/></windowRule>
   <windowRule identifier="chrome-127.0.0.1*" serverDecoration="no">
-    <action name="MoveToOutput" output="HDMI-A-1"/><action name="ToggleFullscreen"/>
+    <action name="MoveToOutput" output="HDMI-A-1"/>
   </windowRule>
 </windowRules>
+```
+
+Quitter : bouton de l'en-tête (écran du Pi seulement). Pour relancer, l'icône :
+
+```bash
+cp deploy/home/admin/.local/share/applications/rpicamera3.desktop ~/.local/share/applications/
+cp deploy/home/admin/.local/share/applications/rpicamera3.desktop ~/Desktop/
 ```
 
 ## Config applicative

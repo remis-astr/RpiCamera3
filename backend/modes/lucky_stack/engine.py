@@ -119,7 +119,8 @@ class LuckyStackRawEngine:
                  align_backend: str = "cv2",
                  cumulative: bool = False,
                  keep_percent: float = 20.0,
-                 max_ap_shift: float = 3.0) -> None:
+                 max_ap_shift: float = 3.0,
+                 align_enabled: bool = True) -> None:
         """`bit_depth` + `bl_scale` décrivent la source : notre capteur
         (12 bits, pré-décalé MSB ×16 par picamera2) = valeurs par défaut ;
         un SER externe non décalé = bit_depth réel du fichier + bl_scale=1.0
@@ -138,6 +139,7 @@ class LuckyStackRawEngine:
         # médian de l'image : au-delà c'est un faux appariement, pas de la
         # turbulence (0 = pas de rejet)
         self.max_ap_shift = float(max_ap_shift)
+        self.align_enabled = bool(align_enabled)   # False : ni AP ni recalage des lots
         self.cumulative = bool(cumulative)
         self.keep_percent = float(keep_percent)
         self.batch_size = int(buffer_size)
@@ -341,7 +343,7 @@ class LuckyStackRawEngine:
         if self._cum_ref is None:
             self._cum_ref = green
             self._cum_window = cv2.createHanningWindow(green.shape[::-1], cv2.CV_32F)
-        else:
+        elif self.align_enabled:
             (dx, dy), _resp = cv2.phaseCorrelate(self._cum_ref, green, self._cum_window)
             m = np.float32([[1, 0, -dx], [0, 1, -dy]])
             h, w = green.shape
@@ -390,12 +392,30 @@ class LuckyStackRawEngine:
         bayer_stack = merge_rggb(acc[:, :, 0], acc[:, :, 1], acc[:, :, 2], acc[:, :, 3])
         return hb.debayer_f32(np.ascontiguousarray(bayer_stack), r_gain, b_gain)
 
+    def _stack_unaligned(self, entries: list[_PoolEntry]) -> tuple[np.ndarray, int, float]:
+        """Alignement coupé : moyenne des images telles quelles, pondérée par
+        la netteté. Même accumulateur que _stack_entries."""
+        s_max = max(entries[0].score, 1e-10)
+        acc, total = None, 0.0
+        for e in entries:
+            img = (self._unpack(e.rgb_q) if e.rgb_q is not None
+                   else np.stack(split_rggb(self._unpack(e.bayer_q)), axis=-1))
+            weight = max(float(e.score / s_max), 1e-6)
+            if acc is None:
+                acc = np.zeros_like(img)
+            acc += img * np.float32(weight)
+            total += weight
+        acc /= total
+        return acc, 0, 1.0
+
     def _stack_entries(self, entries: list[_PoolEntry]) -> tuple[np.ndarray, int, float]:
         """Aligne (AP multi-points) et empile des images du pool. Retourne
         l'accumulateur normalisé : plans Bayer (h2, w2, 4) R/G1/G2/B, ou RGB
         pleine résolution pour une source déjà débayérisée."""
         entries = list(entries)
         entries.sort(key=lambda e: e.score, reverse=True)
+        if not self.align_enabled:
+            return self._stack_unaligned(entries)
         ref = entries[0]
         ref_g1 = self._unpack(ref.g1_q)
         h2, w2 = ref_g1.shape

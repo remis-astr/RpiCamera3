@@ -24,7 +24,20 @@
   <a id="mc-link" class="tab" href="/mc/" title="Pages Multicam : empilement dans le navigateur (WebGPU), flux RAW du Pi 5">Navigateur ↗</a>
   <button id="layout-toggle" title="Disposition : mobile ou bureau">📱</button>
   <button id="night-toggle" title="Mode nuit">🌙</button>
+  <button id="quit-open" title="Quitter Rpicamera3" hidden><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v9"/><path d="M6.5 6.5a8 8 0 1 0 11 0"/></svg></button>
 </header>
+
+<!-- Quitter (écran du Pi seulement) -->
+<div id="quit-box" class="picker" hidden>
+  <div class="quit-in">
+    <strong>Quitter Rpicamera3</strong>
+    <p id="quit-msg" class="pa-note"></p>
+    <button class="btn" id="quit-ui">Fermer l'écran<br><small>Le serveur et les captures en cours continuent</small></button>
+    <button class="btn stop" id="quit-all">Tout arrêter<br><small>Serveur et caméra compris</small></button>
+    <button class="btn" id="quit-no">Annuler</button>
+    <p class="pa-note">Pour relancer : icône Rpicamera3 du bureau.</p>
+  </div>
+</div>
 
 <!-- Accès distant : choix du mode de traitement, avant de commencer -->
 <div id="chooser" hidden>
@@ -185,6 +198,11 @@
         <p class="pa-note" id="lk-pool-info">Réglable aussi pendant le live.</p>
       </div>
       <div class="ctrl">
+        <label>Alignement</label>
+        <select id="lk-align">
+          <option value="on">Multi-points (recommandé)</option>
+          <option value="off">Aucun (images telles quelles)</option>
+        </select>
         <label>Zones d'alignement <span id="lk-ps-v">20</span> px <span class="pa-note">(plus grand = plus robuste et rapide, moins de détail local)</span></label>
         <input type="range" id="lk-ps" min="12" max="64" step="4" value="20">
         <label>Rayon de recherche <span id="lk-sr-v">8</span> px</label>
@@ -254,6 +272,7 @@
           <option value="rotation">Rotation (recommandé)</option>
           <option value="translation">Translation</option>
           <option value="affine">Affine</option>
+          <option value="none">Aucun (images telles quelles)</option>
         </select>
       </div>
       <div class="ctrl">
@@ -357,19 +376,45 @@
     </div>
     <aside class="controls">
       <fieldset class="rec">
-        <legend>Source</legend>
+        <legend>Empilement caméra (propre à Galaxy)</legend>
         <div class="actions">
-          <button class="btn" id="gx-live">▶ Stack Live en cours</button>
+          <button class="btn" id="gx-start">▶ Démarrer</button>
           <button class="btn stop" id="gx-stop">■ Stop</button>
+        </div>
+        <label>Alignement</label>
+        <select id="gx-align">
+          <option value="rotation">Rotation (recommandé)</option>
+          <option value="translation">Translation</option>
+          <option value="affine">Affine</option>
+          <option value="none">Aucun (images telles quelles)</option>
+        </select>
+        <label>Empilement</label>
+        <select id="gx-stack">
+          <option value="mean">Moyenne</option>
+          <option value="kappa_sigma">Kappa-sigma</option>
+          <option value="winsorized">Winsorisé</option>
+        </select>
+        <label>Étoiles min <span id="gx-stars-v">10</span></label>
+        <input type="range" id="gx-stars" min="3" max="50" step="1" value="10">
+        <label>Seuil de détection <span id="gx-sigma-v">5.0</span> σ</label>
+        <input type="range" id="gx-sigma" min="2" max="15" step="0.5" value="5">
+        <p class="pa-note">Pris en compte au démarrage.</p>
+      </fieldset>
+      <fieldset class="rec stretch" id="gx-stretch" data-legend="Étirement (empilement caméra)"></fieldset>
+      <fieldset class="rec">
+        <legend>Autres sources</legend>
+        <div class="actions">
+          <button class="btn" id="gx-live">Suivre l'onglet Live</button>
+          <button class="btn" id="gx-unfollow">Ne plus suivre</button>
         </div>
         <div class="pick"><button class="btn" id="gx-browse">📂 Parcourir…</button><span class="pick-name" id="gx-picked">aucune image choisie</span></div>
         <button class="btn" id="gx-load">Charger</button>
       </fieldset>
       <div class="ctrl">
-        <label title="Comme Rpicamera2 : chaque image RAW est fusionnée (versions écrêtées à 0, 1, 2… diaphragmes sous la saturation, moyennées avec ces poids) AVANT l'empilement du Live Stack. Fait ressortir vite les galaxies. Vaut pour les images suivantes ; l'onglet Live affiche alors cet empilement fusionné.">Fusion HDR par image <span id="gx-lv-v">3</span></label>
+        <label title="Comme Rpicamera2 : chaque image RAW est fusionnée (versions écrêtées à 0, 1, 2… diaphragmes sous la saturation, moyennées avec ces poids) AVANT l'empilement du Live Stack. Fait ressortir vite les galaxies. Vaut pour les images suivantes ; en suivi de l'onglet Live, celui-ci affiche l'empilement fusionné.">Fusion HDR par image <span id="gx-lv-v">3</span></label>
         <input type="range" id="gx-lv" min="1" max="8" step="1" value="3">
         <div id="gx-weights"></div>
-        <p class="pa-note">Appliquée avant l'empilement du Live Stack, tant que Galaxy le suit.</p>
+        <p class="pa-note">Appliquée à chaque image avant l'empilement (caméra, ou Live tant que Galaxy le suit).</p>
       </div>
       <div class="ctrl">
         <label>Type de galaxie (preset)</label>

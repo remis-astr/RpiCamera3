@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Rpicamera3
+Comment=Imagerie astro
+Exec=/home/admin/RpiCamera3/tools/rpicamera3-open
+Icon=camera-photo
+Terminal=false
+Categories=Graphics;

@@ -35,7 +35,10 @@ header h1 { font-size: 0.95rem; margin: 0; white-space: nowrap; }
 .tab.active { background: var(--accent); color: #000; }
 .mode-tab { color: var(--dim); }
 #mc-link { text-decoration: none; flex: 0 0 auto; }
-#night-toggle {
+#quit-open[hidden] { display: none; }
+.quit-in { background: var(--panel); border: 1px solid #333; border-radius: 0.5rem; padding: 1rem; width: min(24rem, 92vw); display: flex; flex-direction: column; gap: 0.6rem; }
+#night-toggle, #quit-open {
+  color: var(--fg);
   background: #000; border: 1px solid #333; border-radius: 0.3rem;
   font-size: 1.1rem; padding: 0.3rem 0.5rem; cursor: pointer;
 }
@@ -53,7 +56,7 @@ main { flex: 1 1 auto; min-height: 0; position: relative; }
 .ctrl .jsk-w input[type=range] { height: 1.6rem; margin: 0; }
 .ctrl select { width: 100%; background: #000; color: var(--fg); border: 1px solid #333; border-radius: 0.3rem; padding: 0.4rem; }
 #lk-serfile, #gx-file, #cl-file, #cl-msel { width: 100%; background: #000; color: var(--fg); border: 1px solid #333; border-radius: 0.3rem; padding: 0.4rem; margin-bottom: 0.4rem; }
-#lk-status, #gx-status, #cl-status { font-size: 0.8rem; color: var(--accent); }
+#cl-status { font-size: 0.8rem; color: var(--accent); }
 .preview-col { flex: 1 1 auto; min-width: 0; display: flex; }
 #preview-wrap {
   flex: 1; display: flex; align-items: center; justify-content: center;
@@ -122,10 +125,9 @@ body.mobile .preview-col {
   background: var(--bg, #000);
 }
 body.mobile .controls { flex: 0 0 auto; overflow: visible; }
-/* Ligne d'état du mode (images reçues, empilées…) : juste sous l'image et
-   toujours visible, au lieu d'être en bas des réglages */
-body.mobile #lk-status, body.mobile #ls-status, body.mobile #jsk-status,
-body.mobile #gx-status, body.mobile #cl-status {
+/* Ligne d'état de la collimation : juste sous l'image et toujours visible
+   (celles des modes de stack sont sur l'image, voir .vw-status) */
+body.mobile #cl-status {
   order: -1; position: sticky; top: 40vh; z-index: 1; margin: 0;
   padding: 0.35rem 0.5rem; background: var(--panel); border-radius: 0.3rem;
   font-size: 0.82rem; color: var(--accent);
@@ -248,12 +250,28 @@ p.pa-note { padding-left: 0; }
 .vw-tools button:hover, .vw-tools button.on { opacity: 1; }
 .vw-tools button.on { background: var(--accent); color: #000; }
 .vw-hist {
-  position: absolute; left: 50%; bottom: 0.6rem; transform: translateX(-50%); z-index: 4;
-  width: min(26rem, 88%); padding: 0.45rem 0.55rem 0.1rem; border-radius: 0.7rem;
+  flex: 0 1 26rem; min-width: 0; padding: 0.45rem 0.55rem 0.1rem; border-radius: 0.7rem;
   background: linear-gradient(180deg, rgba(14,20,34,0.72), rgba(4,6,12,0.82));
   border: 1px solid rgba(140,170,255,0.16); box-shadow: 0 6px 24px rgba(0,0,0,0.55);
   backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); pointer-events: none;
 }
+.vw-bottom {
+  position: absolute; left: 0.6rem; right: 0.6rem; bottom: 0.6rem; z-index: 4;
+  display: flex; gap: 0.5rem; align-items: flex-end; justify-content: center; pointer-events: none;
+}
+.vw-bottom .vw-status {
+  flex: 0 1 auto; min-width: 0; margin: 0; padding: 0.4rem 0.6rem; border-radius: 0.7rem;
+  background: rgba(6,10,18,0.78); border: 1px solid rgba(140,170,255,0.16);
+  font-size: 0.78rem; line-height: 1.3; color: var(--accent); overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums; max-height: 8rem; overflow: hidden;
+}
+.vw-bottom .vw-status:empty { display: none; }
+body.night .vw-bottom .vw-status { background: rgba(10,0,0,0.85); border-color: #400; }
+/* Histogramme affiché : l'état garde au moins un tiers de la largeur */
+.vw-bottom .vw-status:has(+ .vw-hist:not([hidden])) { flex: 1 1 34%; max-width: 22rem; }
+body.mobile .vw-bottom { flex-direction: column; align-items: center; gap: 0.3rem; left: 0.3rem; right: 0.3rem; bottom: 0.3rem; }
+body.mobile .vw-bottom .vw-hist { flex: none; width: min(26rem, 100%); }
+body.mobile .vw-bottom .vw-status { flex: none; max-width: 100%; max-height: 4.2rem; }
 .vw-hist canvas { width: 100%; height: 76px; display: block; }
 body.night .vw-hist { background: rgba(10,0,0,0.85); border-color: #400; box-shadow: none; }
 .vw-reticle { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 3; }

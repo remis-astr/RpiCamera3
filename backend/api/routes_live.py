@@ -26,7 +26,7 @@ def _controller(request: Request) -> LiveStackController:
 
 class StartBody(BaseModel):
     engine: Literal["rpicamera3", "multicam"] = "rpicamera3"   # multicam = DSO de Multicam sous Node
-    alignment_mode: str = AlignmentMode.ROTATION   # translation | rotation | affine
+    alignment_mode: Literal["none", "translation", "rotation", "affine"] = AlignmentMode.ROTATION
     stacking_method: str = "mean"                  # mean | kappa_sigma | winsorized
     stacking_kappa: float = Field(2.5, ge=1.0, le=5.0)   # kappa_sigma / winsorized
     min_stars: int = Field(10, ge=1, le=200)

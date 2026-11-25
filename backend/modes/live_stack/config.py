@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 
 
 class AlignmentMode:
-    NONE = "none"
+    NONE = "none"            # images empilées telles quelles
     TRANSLATION = "translation"
     ROTATION = "rotation"    # recommandé (Hough + RANSAC, fallback astroalign)
     AFFINE = "affine"

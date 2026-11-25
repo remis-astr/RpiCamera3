@@ -29,6 +29,7 @@ class StackMethod(BaseModel):
     # dont on garde keep_percent %, ajoutés jusqu'à l'arrêt (voir engine.py)
     cumulative: bool = False
     keep_percent: float = Field(20.0, ge=1.0, le=100.0)
+    align: bool = True                     # False : images empilées sans recalage
 
 
 class StartLiveBody(StackMethod):
@@ -110,7 +111,8 @@ async def start_live(body: StartLiveBody, request: Request) -> JSONResponse:
     release_others(request.app, "lucky")
     ctrl._engine_kwargs.update(buffer_size=body.buffer_size, search_radius=body.search_radius,
                                patch_size=body.patch_size,
-                               cumulative=body.cumulative, keep_percent=body.keep_percent)
+                               cumulative=body.cumulative, keep_percent=body.keep_percent,
+                               align_enabled=body.align)
     from backend.modes.lucky_stack.engine import LuckyStackRawEngine
     ctrl.engine = LuckyStackRawEngine(**ctrl._engine_kwargs)
     pause_preview(request.app)   # libère la caméra pour la capture Lucky continue
@@ -129,7 +131,8 @@ async def start_replay(body: ReplayBody, request: Request) -> JSONResponse:
         return JSONResponse({"error": "fichier SER introuvable"}, status_code=404)
     ctrl._engine_kwargs.update(buffer_size=body.buffer_size, search_radius=body.search_radius,
                                patch_size=body.patch_size,
-                               cumulative=body.cumulative, keep_percent=body.keep_percent)
+                               cumulative=body.cumulative, keep_percent=body.keep_percent,
+                               align_enabled=body.align)
     from backend.modes.lucky_stack.engine import LuckyStackRawEngine
     ctrl.engine = LuckyStackRawEngine(**ctrl._engine_kwargs)
     ctrl.start_replay(str(path), bl_scale=body.bl_scale)

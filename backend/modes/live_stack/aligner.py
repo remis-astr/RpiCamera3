@@ -139,7 +139,12 @@ class AdvancedAligner:
         if image.shape != self.reference_image.shape:
             print(f"[WARN] Dimensions différentes")
             return image, {}, False
-        
+
+        if self.config.alignment_mode == AlignmentMode.NONE:
+            # Alignement coupé (monture guidée, essais) : image empilée telle quelle
+            return (self._apply_transform(image, np.eye(3, dtype=np.float64)),
+                    {'dx': 0, 'dy': 0, 'angle': 0, 'scale': 1.0}, True)
+
         # Détecter étoiles dans image courante
         if self.is_color:
             img_gray = (0.299 * image[:, :, 0] +

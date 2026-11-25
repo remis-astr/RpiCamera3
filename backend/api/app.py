@@ -28,6 +28,7 @@ from backend.api.routes_live import router as live_router
 from backend.api.routes_lucky import router as lucky_router
 from backend.api.routes_minicam import router as minicam_router
 from backend.api.routes_recording import router as recording_router
+from backend.api.routes_system import router as system_router
 from backend.api.routes_network import router as network_router
 from backend.api.routes_polar import router as polar_router
 from backend.api.routes_preview import router as preview_router, start_preview_loop, stop_preview_loop
@@ -117,6 +118,7 @@ def create_app() -> FastAPI:
     app.include_router(polar_router)
     app.include_router(network_router)
     app.include_router(files_router)
+    app.include_router(system_router)
     # Mode distant « navigateur » : pages Multicam + leurs canaux
     app.include_router(mc_raw_router)
     app.include_router(mc_control_router)

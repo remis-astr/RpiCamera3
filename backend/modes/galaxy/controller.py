@@ -2,18 +2,20 @@
 en post-traitement d'une image ciel profond, réglable à chaud depuis l'UI.
 
 Comme dans Rpicamera2, le filtre agit APRÈS l'étirement (image 8-bit) : il
-renforce bras spiraux / halos / poussières sur un stack déjà visible. Deux
+renforce bras spiraux / halos / poussières sur un stack déjà visible. Trois
 sources :
+  - **camera** : empilement propre à Galaxy (GalaxyStack : moteur, réglages,
+    étirement et fusion à lui), indépendant de l'onglet Live Stack.
   - **live** : le stack en cours du mode Live Stack (relu à chaque nouvelle
     frame empilée) — on ne duplique pas le pipeline d'empilement.
   - **fichier** : une image de la galerie (PNG/JPG 8 ou 16 bits, FITS mono
     ou RGB) — les sources non 8-bit sont étirées comme l'affichage Live.
 
-En suivi du Live, une fusion HDR pondérée (backend/processing/hdr_fusion.py)
+Sur la caméra ou en suivi du Live, une fusion HDR pondérée (backend/processing/hdr_fusion.py)
 est appliquée à chaque image RAW AVANT l'empilement, comme dans Rpicamera2 où
-elle faisait ressortir très vite les galaxies : Galaxy la pose sur le Live
-Stack (set_frame_fusion), qui lui sert alors de moteur d'empilement ; elle est
-retirée dès que Galaxy ne suit plus le Live.
+elle faisait ressortir très vite les galaxies : Galaxy la pose sur son propre
+empilement, ou sur le Live Stack (set_frame_fusion) tant qu'il le suit ; elle
+est retirée du Live dès que Galaxy ne le suit plus.
 
 Le filtre coûte ~1 s en 1080p (bien plus en 4K) : il tourne dans un thread
 qui ne retraite que si la source ou les paramètres ont changé. Un réglage
@@ -30,6 +32,7 @@ import cv2
 import numpy as np
 
 from backend.modes.galaxy.filter import GALAXY_PRESETS, GalaxyEnhancer
+from backend.modes.live_stack.controller import LiveStackController
 from backend.processing.stretch import StretchParams, stretch_u8
 
 log = logging.getLogger(__name__)
@@ -68,12 +71,21 @@ def _jpeg(bgr: np.ndarray) -> bytes:
     return buf.tobytes() if ok else b""
 
 
+class GalaxyStack(LiveStackController):
+    """Empilement caméra propre à Galaxy : même moteur que Live Stack, mais
+    instance séparée. Galaxy affiche l'image filtrée : pas d'aperçu JPEG ici."""
+
+    def _render(self, rgb):
+        return None
+
+
 class GalaxyController:
     def __init__(self, storage, livestack_getter=None):
         self.storage = storage
         # Fonction renvoyant le LiveStackController (ou None) — résolue à
         # l'usage, le Live Stack étant créé paresseusement par ses routes.
         self._livestack_getter = livestack_getter
+        self.stack = GalaxyStack(storage)
         self.enhancer = GalaxyEnhancer()
         self.enhancer.enabled = True
         self.preset = 1
@@ -82,7 +94,7 @@ class GalaxyController:
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        self.source: str | None = None        # 'live' | 'file' | None
+        self.source: str | None = None        # 'camera' | 'live' | 'file' | None
         self.source_name: str | None = None
         self._base: np.ndarray | None = None  # BGR uint8 avant filtre
         self._live_seen = -1                  # nb empilées déjà traité (live)
@@ -126,7 +138,8 @@ class GalaxyController:
         self._push_fusion()
 
     def _push_fusion(self) -> None:
-        """Pose (suivi du Live) ou retire la fusion sur le Live Stack."""
+        """Fusion sur l'empilement propre ; posée (suivi) ou retirée sur le Live Stack."""
+        self.stack.set_frame_fusion(self.fusion_levels, self.fusion_weights[:self.fusion_levels])
         ls = self._livestack_getter() if self._livestack_getter else None
         if ls is None:
             return
@@ -138,6 +151,42 @@ class GalaxyController:
     def params(self) -> dict:
         e = self.enhancer
         return {k: getattr(e, k) for k in PARAM_KEYS}
+
+    # ── Empilement caméra propre à Galaxy ────────────────────────────────
+    @property
+    def mode(self) -> str | None:
+        """'live' tant que l'empilement propre occupe la caméra (comme les autres modes)."""
+        return self.stack.mode
+
+    def start_camera(self, camera, config) -> None:
+        if self.stack.mode:
+            raise RuntimeError("empilement Galaxy déjà actif")
+        self.stack.config = config
+        self.stack.use_engine("rpicamera3")
+        with self._lock:
+            self.source, self.source_name = "camera", "Caméra"
+            self._base = self.result = None
+            self.passes = 0
+            self.before_jpeg = self.after_jpeg = None
+            self._dirty = False
+            self._live_seen = -1
+            self._live_stretch = None
+        self._push_fusion()   # posée ici, retirée du Live s'il était suivi
+        self.stack.start_live(camera)
+        self._ensure_thread()
+        self._wake.set()
+
+    def stop_camera(self) -> None:
+        """Arrête l'empilement ; la dernière image reste réglable et sauvable."""
+        self.stack.stop()
+
+    def set_stretch(self, **kwargs) -> dict:
+        self.stack.stretch.update(**kwargs)
+        self._wake.set()
+        return self.stack.stretch.as_dict()
+
+    def release(self) -> None:
+        self.stack.release()
 
     # ── Sources ──────────────────────────────────────────────────────────
     def use_file(self, path: Path) -> None:
@@ -169,6 +218,7 @@ class GalaxyController:
         self._push_fusion()
 
     def shutdown(self) -> None:
+        self.stop_camera()
         self._stop.set()
         self._wake.set()
         if self._thread is not None:
@@ -182,12 +232,16 @@ class GalaxyController:
             self._thread.start()
 
     def _poll_live(self) -> None:
-        """Relit le stack Live s'il a progressé (ou si son étirement a changé)
-        depuis le dernier passage."""
-        ls = self._livestack_getter() if self._livestack_getter else None
-        if ls is None:
-            return
-        self._push_fusion()   # le Live Stack a pu être créé après use_live()
+        """Relit le stack suivi (propre ou Live) s'il a progressé (ou si son
+        étirement a changé) depuis le dernier passage."""
+        source = self.source
+        if source == "camera":
+            ls = self.stack
+        else:
+            ls = self._livestack_getter() if self._livestack_getter else None
+            if ls is None:
+                return
+            self._push_fusion()   # le Live Stack a pu être créé après use_live()
         n = ls.progress.get("stacked", 0)
         rgb = ls.last_rgb
         stretch = tuple(ls.stretch.as_dict().values())
@@ -197,7 +251,7 @@ class GalaxyController:
         # l'utilisateur a réglé et voit là-bas.
         img = cv2.cvtColor(stretch_u8(rgb, ls.stretch), cv2.COLOR_RGB2BGR)
         with self._lock:
-            if self.source != "live":
+            if self.source != source:
                 return
             self._live_seen = n
             self._live_stretch = stretch
@@ -210,11 +264,11 @@ class GalaxyController:
             # En live, on revient régulièrement voir si le stack a avancé
             self._wake.wait(timeout=1.0)
             self._wake.clear()
-            if self.source == "live":
+            if self.source in ("camera", "live"):
                 try:
                     self._poll_live()
                 except Exception:
-                    log.exception("Lecture du stack Live impossible")
+                    log.exception("Lecture du stack impossible")
             with self._lock:
                 if not self._dirty or self._base is None:
                     continue
@@ -236,6 +290,9 @@ class GalaxyController:
                 continue
             jpeg = _jpeg(out)
             with self._lock:
+                if self._base is None:   # source relancée pendant le filtrage
+                    self.busy = False
+                    continue
                 self.result = out
                 self.after_jpeg = jpeg
                 self.passes += 1
@@ -270,6 +327,8 @@ class GalaxyController:
                 "elapsed_ms": self.elapsed_ms, "error": self.error,
                 "size": None if base is None else [base.shape[1], base.shape[0]],
                 "live_stacked": self._live_seen if self.source == "live" else None,
+                "stack": {"mode": self.stack.mode, "progress": dict(self.stack.progress)},
+                "stretch": self.stack.stretch.as_dict(),
                 "preset": self.preset, "params": self.params(),
                 "fusion_levels": self.fusion_levels,
                 "fusion_weights": self.fusion_weights[:self.fusion_levels],

@@ -63,7 +63,7 @@ def _camera_user(request: Request) -> str | None:
     """Qui utilise le flux caméra en ce moment (None = libre)."""
     if _recording_busy(request):
         return "enregistrement"
-    for attr, name in (("lucky", "Lucky"), ("livestack", "Live"), ("jsk", "JSK")):
+    for attr, name in (("lucky", "Lucky"), ("livestack", "Live"), ("jsk", "JSK"), ("galaxy", "Galaxy")):
         ctrl = getattr(request.app.state, attr, None)
         if ctrl is not None and ctrl.mode == "live":
             return name

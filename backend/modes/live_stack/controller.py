@@ -20,7 +20,7 @@ import cv2
 import numpy as np
 
 from backend.capture.ser import SerReader
-from backend.modes.live_stack.config import LiveStackConfig
+from backend.modes.live_stack.config import AlignmentMode, LiveStackConfig
 from backend.modes.live_stack.engine import LiveStackEngine
 from backend.processing.stretch import StretchParams, stretch_u8
 
@@ -157,7 +157,8 @@ class LiveStackController:
         self.engine_name = name
         if name == "multicam":
             from backend.modes.live_stack.dso_node import DsoNodeEngine
-            self.engine = DsoNodeEngine(bayer=bayer, black16=black16, input_shift=input_shift)
+            self.engine = DsoNodeEngine(bayer=bayer, black16=black16, input_shift=input_shift,
+                                        opts={"align": False} if self.config.alignment_mode == AlignmentMode.NONE else None)
         else:
             self.engine = LiveStackEngine(self.config, bl_scale=self.bl_scale)
 

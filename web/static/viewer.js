@@ -5,7 +5,9 @@
  * AFFICHÉE (JPEG de preview ou de stack, déjà étiré) : rien côté Pi, rien
  * dans les fichiers enregistrés — comme les pages Multicam.
  *
- *   attachViewer(wrapId, imgId, { hist, focus, fullscreen, dblclick })
+ *   attachViewer(wrapId, imgId, { hist, focus, fullscreen, dblclick, status })
+ *   status : id de la ligne d'état du mode, affichée en bas de l'image à côté
+ *   de l'histogramme (plein écran compris)
  *
  * Le cadre (wrapId) reçoit une barre d'outils en surimpression ; l'image
  * (imgId) peut être un flux MJPEG, un JPEG rafraîchi ou absente (pas de src).
@@ -226,12 +228,21 @@ function attachViewer(wrapId, imgId, opts = {}) {
   const v = { wrap, img, opts: o, hist: false, focus: false, timer: null, roi: { x: 0.5, y: 0.5 }, peak: 0, history: [] };
   _viewers.push(v);
 
+  // Barre du bas : ligne d'état du mode et histogramme côte à côte
+  const bottom = document.createElement("div");
+  bottom.className = "vw-bottom";
+  wrap.appendChild(bottom);
+  if (o.status) {
+    const st = document.getElementById(o.status);
+    st.classList.add("vw-status");
+    bottom.appendChild(st);
+  }
   if (o.hist) {
     v.histBox = document.createElement("div");
     v.histBox.className = "vw-hist";
     v.histBox.hidden = true;
     v.histBox.innerHTML = `<canvas></canvas><div class="vw-meta"></div>`;
-    wrap.appendChild(v.histBox);
+    bottom.appendChild(v.histBox);
   }
   if (o.focus) {
     v.reticle = document.createElement("canvas");
@@ -368,12 +379,14 @@ function _updateFocus(v) {
 
 // ── Plein écran ─────────────────────────────────────────────────────────
 // API Fullscreen quand elle existe ; sinon (iPhone) un cadre fixe qui
-// recouvre la page.
+// recouvre la page. Écran du Pi : toujours le cadre fixe (la fenêtre occupe
+// déjà l'écran, et l'API ferait afficher un message par Chromium).
+const _fsApi = !["127.0.0.1", "localhost", "::1"].includes(location.hostname);
 function toggleFullscreen(v) {
   const wrap = v.wrap;
   if (document.fullscreenElement === wrap) { document.exitFullscreen(); return; }
   if (wrap.classList.contains("vw-fs")) { wrap.classList.remove("vw-fs"); _fsChanged(); return; }
-  if (wrap.requestFullscreen) wrap.requestFullscreen().catch(() => { wrap.classList.add("vw-fs"); _fsChanged(); });
+  if (_fsApi && wrap.requestFullscreen) wrap.requestFullscreen().catch(() => { wrap.classList.add("vw-fs"); _fsChanged(); });
   else { wrap.classList.add("vw-fs"); _fsChanged(); }
 }
 function _fsChanged() {

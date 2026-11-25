@@ -13,7 +13,7 @@ import logging
 
 log = logging.getLogger(__name__)
 
-_MODES = {"lucky": "lucky", "live": "livestack", "jsk": "jsk"}
+_MODES = {"lucky": "lucky", "live": "livestack", "jsk": "jsk", "galaxy": "galaxy"}
 
 
 def release_others(app, keep: str) -> None:

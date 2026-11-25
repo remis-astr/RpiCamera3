@@ -1,0 +1,10 @@
+#!/bin/bash
+# Icône du bureau : (re)lance Rpicamera3 après « Quitter ».
+# Service arrêté → tout démarrer ; serveur seul → rouvrir la fenêtre.
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+APP="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+if ! systemctl --user is-active --quiet rpicamera3.service; then
+    exec systemctl --user start rpicamera3.service
+fi
+pgrep -f -- "user-data-dir=.*/\.config/rpicamera3-kiosk" > /dev/null && exit 0
+exec systemd-run --user --collect --quiet --unit=rpicamera3-ui "$APP/open_ui.sh"

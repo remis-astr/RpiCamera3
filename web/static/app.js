@@ -508,8 +508,15 @@ lkMethodVis();
     body: JSON.stringify({ buffer_size: parseInt($("lk-buffer").value),
                            keep_percent: parseFloat($("lk-keep").value) }) })));
 
+// Alignement coupé : ses réglages ne servent plus
+const alignVis = (sel, off, ids) => { const f = () => ids.forEach((i) => { $(i).disabled = $(sel).value === off; });
+  $(sel).addEventListener("change", f); f(); };
+alignVis("lk-align", "off", ["lk-ps", "lk-sr"]);
+alignVis("ls-align", "none", ["ls-stars", "ls-sigma"]);
+alignVis("gx-align", "none", ["gx-stars", "gx-sigma"]);
 function luckyParams() {
-  return { buffer_size: parseInt($("lk-buffer").value), search_radius: parseInt($("lk-sr").value),
+  return { align: $("lk-align").value === "on",
+           buffer_size: parseInt($("lk-buffer").value), search_radius: parseInt($("lk-sr").value),
            patch_size: parseInt($("lk-ps").value),
            cumulative: lkCumul(), keep_percent: parseFloat($("lk-keep").value) };
 }
@@ -822,7 +829,22 @@ $("gx-lv").addEventListener("input", gxShowFusion);
 $("gx-lv").addEventListener("change", gxSendFusion);
 gxShowFusion();
 $("gx-live").addEventListener("click", () => galaxyPost("source/live"));
-$("gx-stop").addEventListener("click", () => galaxyPost("stop"));
+$("gx-unfollow").addEventListener("click", () => galaxyPost("stop"));
+$("gx-stars").addEventListener("input", (e) => $("gx-stars-v").textContent = e.target.value);
+$("gx-sigma").addEventListener("input", (e) => $("gx-sigma-v").textContent = Number(e.target.value).toFixed(1));
+// Empilement caméra propre à Galaxy. Erreur gardée à l'écran : le
+// rafraîchissement du statut (1 s) l'effacerait aussitôt.
+let gxStartError = "";
+$("gx-start").addEventListener("click", async () => {
+  const r = await galaxyPost("camera/start", {
+    alignment_mode: $("gx-align").value, stacking_method: $("gx-stack").value,
+    min_stars: parseInt($("gx-stars").value), star_sigma: parseFloat($("gx-sigma").value),
+  });
+  gxStartError = r.error || (r.detail ? "réglage refusé" : "");
+  if (!gxStartError) { $("gx-image").removeAttribute("src"); gxLastPasses = -1; }
+});
+$("gx-stop").addEventListener("click", () => { gxStartError = ""; galaxyPost("camera/stop"); });
+const gxStretch = stretchPanel("gx", "galaxy", "gx-image");
 const gxPick = wireBrowse("gx", { title: "Image à filtrer (Galaxy)", exts: [".png", ".jpg", ".jpeg", ".tif", ".tiff", ".fits", ".fit"] });
 $("gx-load").addEventListener("click", () => {
   if (!gxPick.ref) { $("gx-status").textContent = "Choisir une image (Parcourir…)"; return; }
@@ -857,6 +879,17 @@ async function galaxyRefresh() {
     const s = await api("/api/galaxy/status");
     let txt = s.source ? `${s.source === "live" ? "● " : ""}${s.source_name}` : "aucune source suivie";
     if (s.size) txt += ` ${s.size[0]}×${s.size[1]}`;
+    gxStretch.sync(s.stretch);
+    const run = s.stack.mode, p = s.stack.progress;
+    $("gx-start").disabled = !!run;
+    $("gx-stop").disabled = !run;
+    if (s.source === "camera") {
+      txt += ` · ${run === "live" ? "empilement en cours" : run ? "arrêt en cours" : "arrêté"}` +
+             ` — ${p.seen} vues, ${p.stacked} empilées, ${p.rejected} rejetées`;
+      if (p.rejected >= 5 && p.stacked <= 1)
+        txt += " ⚠ images rejetées : alignement impossible (trop peu d'étoiles ?). Allonger la pose, baisser les étoiles min ou le seuil, puis redémarrer";
+    }
+    if (gxStartError) txt += " · ⚠ " + gxStartError;
     if (s.live_stacked !== null && s.live_stacked >= 0) txt += ` · ${s.live_stacked} empilées`;
     txt += s.busy || s.pending ? " · traitement…" : (s.passes ? ` · filtré en ${s.elapsed_ms} ms` : "");
     if (s.source === "live" && s.live_stacked < 0) txt += " · en attente du Live Stack";
@@ -1292,10 +1325,10 @@ setInterval(initMiniCam, 10000);
 
 // ── Outils d'affichage (viewer.js) : plein écran, histogramme, mise au point
 attachViewer("preview-wrap", "preview", { focus: true });
-attachViewer("lucky-wrap", "lucky-stack");
-attachViewer("livestk-wrap", "livestk-stack");
-attachViewer("jsk-wrap", "jsk-image", { focus: true });
-attachViewer("gx-wrap", "gx-image");
+attachViewer("lucky-wrap", "lucky-stack", { status: "lk-status" });
+attachViewer("livestk-wrap", "livestk-stack", { status: "ls-status" });
+attachViewer("jsk-wrap", "jsk-image", { focus: true, status: "jsk-status" });
+attachViewer("gx-wrap", "gx-image", { status: "gx-status" });
 attachViewer("cl-wrap", "cl-image", { dblclick: false });   // le placement manuel utilise les clics
 attachViewer("pa-wrap", "pa-image", { hist: false });
 attachViewer("minicam-finder-wrap", "minicam-finder", { focus: true });
@@ -1317,6 +1350,28 @@ if (ON_PI) {
     showView("remote");
     link.classList.add("active");
   });
+}
+// ── Quitter (écran du Pi) ───────────────────────────────────────────────
+if (ON_PI) {
+  $("quit-open").hidden = false;
+  $("quit-open").addEventListener("click", async () => {
+    $("quit-msg").textContent = "";
+    $("quit-all").disabled = false;
+    $("quit-box").hidden = false;
+    try {
+      const r = await api("/api/app/busy");
+      $("quit-all").disabled = !!r.busy;
+      if (r.busy) $("quit-msg").textContent = `⚠ ${r.busy} en cours : l'arrêter avant de tout quitter.`;
+    } catch (e) {}
+  });
+  $("quit-no").addEventListener("click", () => { $("quit-box").hidden = true; });
+  const quit = async (scope) => {
+    const r = await api("/api/app/quit", { method: "POST", headers: { "Content-Type": "application/json" },
+                                           body: JSON.stringify({ scope }) });
+    $("quit-msg").textContent = r.error ? "⚠ " + r.error : "Fermeture…";
+  };
+  $("quit-ui").addEventListener("click", () => quit("ui"));
+  $("quit-all").addEventListener("click", () => quit("all"));
 }
 // ── Choix du mode de traitement (accès distant) ─────────────────────────
 // Avant de commencer : calculs sur le Pi 5 (cette interface) ou dans le
