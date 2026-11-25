@@ -408,3 +408,39 @@ function exitFullscreenAll() {
   document.querySelectorAll(".vw-fs").forEach((w) => w.classList.remove("vw-fs"));
   _fsChanged();
 }
+
+// ── Curseurs à la molette ───────────────────────────────────────────────
+// Un cran = un pas du curseur, Maj = 10 pas. « change » (envoi au Pi) part
+// une fois la molette arrêtée, comme au relâchement de la souris. Si le
+// panneau est en train de défiler, on continue à défiler : un curseur qui
+// passe sous la souris ne doit pas changer tout seul.
+const WHEEL_SCROLL_HOLD_MS = 500, WHEEL_COMMIT_MS = 250, WHEEL_NOTCH_PX = 40;
+let _wheelScrollAt = -1e9, _wheelEl = null, _wheelAcc = 0, _wheelTimer = null;
+function _wheelCommit() {
+  clearTimeout(_wheelTimer);
+  const el = _wheelEl;
+  _wheelEl = null; _wheelAcc = 0;
+  if (el && el.dataset.wheeled) { delete el.dataset.wheeled; el.dispatchEvent(new Event("change", { bubbles: true })); }
+}
+document.addEventListener("wheel", (e) => {
+  const el = e.target instanceof Element ? e.target.closest("input[type=range]") : null;
+  const now = performance.now();
+  if (!el || el.disabled || e.ctrlKey || (el !== _wheelEl && now - _wheelScrollAt < WHEEL_SCROLL_HOLD_MS)) {
+    _wheelScrollAt = now;
+    return;
+  }
+  e.preventDefault();
+  if (el !== _wheelEl) { _wheelCommit(); _wheelEl = el; }
+  const d = e.deltaY || e.deltaX;              // Maj + molette : Chromium passe en horizontal
+  if (Math.sign(d) !== Math.sign(_wheelAcc)) _wheelAcc = 0;
+  _wheelAcc += e.deltaMode ? d * WHEEL_NOTCH_PX : d;   // pavé tactile : petits pas cumulés
+  if (Math.abs(_wheelAcc) >= WHEEL_NOTCH_PX) {
+    const before = el.value, n = e.shiftKey ? 10 : 1;
+    if (el.wheelStep) el.wheelStep(_wheelAcc < 0 ? n : -n);   // pas propre au curseur
+    else if (_wheelAcc < 0) el.stepUp(n); else el.stepDown(n);   // molette vers le haut = plus
+    _wheelAcc = 0;
+    if (el.value !== before) { el.dataset.wheeled = "1"; el.dispatchEvent(new Event("input", { bubbles: true })); }
+  }
+  clearTimeout(_wheelTimer);
+  _wheelTimer = setTimeout(_wheelCommit, WHEEL_COMMIT_MS);
+}, { passive: false });

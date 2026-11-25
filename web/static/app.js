@@ -80,6 +80,12 @@ function showGain(g) {
 $("gain-slider").addEventListener("input", (e) => {
   const v = gainFromPos(parseFloat(e.target.value)); showGain(v); sendGain(v);
 });
+// Molette : le curseur est logarithmique, un pas y vaut moins de 0,1 à bas gain
+$("gain-slider").wheelStep = (n) => {
+  const el = $("gain-slider"), g = gainFromPos(parseFloat(el.value));
+  const pos = Math.round(posFromGain(Math.max(1, Math.round(g * 10 + n) / 10)));
+  el.value = pos !== parseFloat(el.value) ? pos : parseFloat(el.value) + Math.sign(n);
+};
 $("exp-slider").addEventListener("input", (e) => {
   const v = parseFloat(e.target.value); $("exp-value").textContent = v; sendExp(v);
 });
