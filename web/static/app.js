@@ -98,6 +98,30 @@ const sendWB = throttledPost("/api/control/wb", () => ({
 [["wb-r", "wb-r-v"], ["wb-b", "wb-b-v"]].forEach(([s, v]) =>
   $(s).addEventListener("input", (e) => { $(v).textContent = Number(e.target.value).toFixed(1); sendWB(); }));
 
+// ── Réglages ISP (flux main : aperçu, PNG, H264, AllSky ; pas le RAW) ───
+const ISP_DEFAULTS = { contrast: 1, sharpness: 1, saturation: 1, brightness: 0, noise_reduction: 1 };
+const ispEls = () => document.querySelectorAll("[data-isp]");
+const ispVal = (el) => (el.tagName === "SELECT" ? parseInt(el.value) : Math.round(parseFloat(el.value) * 100) / 100);
+function showIsp(isp) {
+  if (!isp) return;
+  ispEls().forEach((el) => {
+    const v = isp[el.dataset.isp];
+    if (v == null) return;
+    if (el.tagName === "INPUT" && v > parseFloat(el.max)) el.max = v;   // valeur hors de la plage du curseur
+    el.value = v;
+    const out = $(el.id + "-v");
+    if (out) out.textContent = Number(v).toFixed(el.dataset.isp === "brightness" ? 2 : 1);
+  });
+}
+const sendIsp = throttledPost("/api/control/isp", () =>
+  Object.fromEntries([...ispEls()].map((el) => [el.dataset.isp, ispVal(el)])));
+ispEls().forEach((el) => el.addEventListener(el.tagName === "SELECT" ? "change" : "input", () => {
+  const out = $(el.id + "-v");
+  if (out) out.textContent = Number(el.value).toFixed(el.dataset.isp === "brightness" ? 2 : 1);
+  sendIsp();
+}));
+$("isp-reset").addEventListener("click", () => { showIsp(ISP_DEFAULTS); sendIsp(); });
+
 // ── Mode capteur et fenêtre crop ────────────────────────────────────────
 // Les modes crop du capteur ont une fenêtre déplaçable sur toute la
 // matrice (décalage depuis le centre, en px natifs). Sur l'aperçu, un
@@ -150,6 +174,7 @@ function showCamStatus(s) {
   $("crop-tools").hidden = !s.crop_movable || s.hdr;
   $("crop-fast").checked = s.crop_fast;
   if (s.orientation != null) $("cam-orient").value = String(s.orientation);
+  showIsp(s.isp);
   for (const [id, k] of [["wb-r", "wb_red"], ["wb-b", "wb_blue"]]) {
     $(id).value = s[k]; $(id + "-v").textContent = Number(s[k]).toFixed(1);
   }

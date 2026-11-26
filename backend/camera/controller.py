@@ -41,6 +41,14 @@ class FrameMeta:
     e_per_unit: float | None = None
 
 
+# Réglages ISP : défaut, minimum, maximum (contrôles libcamera de même nom)
+ISP_DEFAULTS = {"contrast": 1.0, "sharpness": 1.0, "saturation": 1.0, "brightness": 0.0, "noise_reduction": 1}
+ISP_RANGES = {"contrast": (0.0, 32.0), "sharpness": (0.0, 16.0), "saturation": (0.0, 32.0),
+              "brightness": (-1.0, 1.0), "noise_reduction": (0, 3)}
+_ISP_CTRL = {"contrast": "Contrast", "sharpness": "Sharpness", "saturation": "Saturation",
+             "brightness": "Brightness", "noise_reduction": "NoiseReductionMode"}
+
+
 class CameraController:
     def __init__(self, sensor_name: str, raw_mode_name: str | None = None,
                  gain: float = 1.0, exposure_us: int = 100_000) -> None:
@@ -85,7 +93,11 @@ class CameraController:
         # quatre cas (il décale sa lecture ; tools/flip_check_imx585.py,
         # 2026-11-26) : bayer inchangé.
         from backend.config import read_state
-        self.orientation: int = int(read_state().get("orientations", {}).get(self.profile.name, 0)) & 3
+        state = read_state()
+        self.orientation: int = int(state.get("orientations", {}).get(self.profile.name, 0)) & 3
+        # Réglages ISP (flux "main" : aperçu, PNG, H264, JPEG AllSky ; pas le
+        # RAW), mêmes bornes et défauts que Multicam ; gardés d'un démarrage à l'autre
+        self.isp: dict = {**ISP_DEFAULTS, **{k: v for k, v in state.get("isp", {}).items() if k in ISP_DEFAULTS}}
 
     # ── Propriétés attendues par le flux /ws/raw (contrat Multicam) ──────
     @property
@@ -194,7 +206,31 @@ class CameraController:
         if self._picam2 is not None:
             self._picam2.set_controls({"AnalogueGain": self.analog_gain, "ExposureTime": self.exposure_us,
                                        "FrameDurationLimits": self._frame_duration(),
-                                       "ColourGains": (self.wb_red, self.wb_blue)})
+                                       "ColourGains": (self.wb_red, self.wb_blue),
+                                       **self._isp_controls()})
+
+    def _isp_controls(self) -> dict:
+        return {_ISP_CTRL[k]: (int(v) if k == "noise_reduction" else float(v)) for k, v in self.isp.items()}
+
+    def set_isp(self, **values) -> dict:
+        """Contraste, netteté, saturation, luminosité, réduction du bruit
+        (0 aucune, 1 rapide, 2 haute qualité, 3 minimale) : flux "main"
+        seulement, le RAW n'en dépend pas. Valeurs absentes inchangées."""
+        for k, v in values.items():
+            if k in ISP_RANGES and v is not None:
+                lo, hi = ISP_RANGES[k]
+                v = max(lo, min(hi, v))
+                self.isp[k] = int(v) if k == "noise_reduction" else round(float(v), 2)
+        if self._picam2 is not None:
+            self._picam2.set_controls(self._isp_controls())
+        from backend.config import read_state, write_state
+        state = read_state()
+        state["isp"] = dict(self.isp)
+        try:
+            write_state(state)
+        except OSError:
+            log.exception("Réglages ISP non enregistrés")
+        return dict(self.isp)
 
     def _frame_duration(self) -> tuple[int, int]:
         """Durée de trame = pose (comme Multicam) : sans cela libcamera garde
@@ -552,6 +588,7 @@ class CameraController:
             "open": self._picam2 is not None,
             "raw_only": sorted(self._raw_only),
             "orientation": self.orientation,
+            "isp": dict(self.isp),
         }
 
     def capture_preview_jpeg(self, quality: int = 80) -> bytes:

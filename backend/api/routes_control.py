@@ -59,6 +59,14 @@ class HdrRequest(BaseModel):
     enabled: bool
 
 
+class IspRequest(BaseModel):
+    contrast: float | None = Field(None, ge=0.0, le=32.0)
+    sharpness: float | None = Field(None, ge=0.0, le=16.0)
+    saturation: float | None = Field(None, ge=0.0, le=32.0)
+    brightness: float | None = Field(None, ge=-1.0, le=1.0)
+    noise_reduction: int | None = Field(None, ge=0, le=3)   # 0 aucune, 1 rapide, 2 haute qualité, 3 minimale
+
+
 class OrientationRequest(BaseModel):
     orientation: int = Field(..., ge=0, le=3)   # 0 normale, 1 miroir G-D, 2 miroir H-B, 3 = 180°
 
@@ -95,6 +103,12 @@ async def set_wb(body: WBRequest, request: Request) -> dict:
     camera = request.app.state.camera
     camera.set_wb(body.red, body.blue)
     return {"wb_red": camera.wb_red, "wb_blue": camera.wb_blue}
+
+
+@router.post("/isp")
+async def set_isp(body: IspRequest, request: Request) -> dict:
+    """Réglages ISP (aperçu, PNG, H264, JPEG AllSky ; pas le RAW)."""
+    return {"isp": request.app.state.camera.set_isp(**body.model_dump())}
 
 
 @router.get("/status")
