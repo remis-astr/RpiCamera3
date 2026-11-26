@@ -140,9 +140,12 @@ class CameraController:
         picam2 = Picamera2()
         self._configure(picam2)
         picam2.post_callback = self._dispatch_frame
-        picam2.start()
+        # réglages AVANT le démarrage : pris dès la première image (après,
+        # les premières images partaient à la pose par défaut de libcamera)
         self._picam2 = picam2
         self._apply_controls()
+        self._settle()
+        picam2.start()
         mode = self.current_raw_mode
         log.info("Caméra ouverte: %s / mode %s (%s)", self.profile.name, mode.name, mode.size)
 
@@ -296,8 +299,9 @@ class CameraController:
         self._picam2.stop()
         self._write_sensor_ctrls()
         self._configure(self._picam2)
+        self._apply_controls()          # avant le démarrage (voir open)
+        self._settle()
         self._picam2.start()
-        self._apply_controls()
 
     def _clamp_crop(self, mode: RawMode, x: int, y: int) -> tuple[int, int]:
         sw, sh = self.profile.raw_size
@@ -452,8 +456,76 @@ class CameraController:
             if dev is not None:
                 sensor_ctrl.set_ctrl(dev, self.profile.hcg_ctrl_id, int(hcg))
             log.info("HCG %s (gain effectif %.1f)", "activé" if hcg else "désactivé", self.gain)
-        if self._picam2 is not None:
-            self._picam2.set_controls({"AnalogueGain": self.analog_gain})
+        self._write_controls({"AnalogueGain": self.analog_gain}, self.exposure_us)
+
+    # Pose à partir de laquelle un changement de pose ou de gain relance le
+    # flux : picamera2 joint les réglages aux requêtes suivantes, et ~6
+    # requêtes sont déjà en file (6 × la pose en cours). Mesuré 2026-11-26 :
+    # pose 10 s → 100 ms, rien d'appliqué au bout de 40 s à chaud ; 1,2 s en
+    # relançant le flux. stop() n'annule pas une capture en attente dans un
+    # autre thread (Live, AllSky) : elle reçoit la première image du flux relancé.
+    LONG_EXPOSURE_RESTART_US = 500_000
+
+    def _write_controls(self, ctrls: dict, current_exposure_us: int) -> None:
+        if self._picam2 is None:
+            return
+        if current_exposure_us < self.LONG_EXPOSURE_RESTART_US:
+            self._picam2.set_controls(ctrls)
+            return
+        with self._lock:
+            picam2 = self._picam2
+            if picam2 is None:
+                return
+            # Une capture en attente (Live, AllSky…) ferait attendre stop()
+            # jusqu'à la fin de la pose en cours : on l'annule ; elle reprend
+            # une fois le flux relancé (_capture_settled).
+            picam2.cancel_all_and_flush()
+            picam2.stop()
+            self._apply_controls()      # tous les réglages, pris dès la première requête
+            self._settle(current_exposure_us)
+            picam2.start()
+        log.info("Pose en cours %.1f s : flux relancé pour appliquer %s", current_exposure_us / 1e6, sorted(ctrls))
+
+    # Après un démarrage du flux ou un changement de pose, picamera2 peut
+    # rendre des images à une autre pose que la demande : première image du
+    # flux (écourtée par le capteur, ou à la pose par défaut de libcamera :
+    # 21-33 ms mesurés le 2026-11-26) ou requêtes déjà en file. Les captures
+    # RAW écartent ces images si elles tombent dans la fenêtre qui suit le
+    # changement (horodatage capteur, CLOCK_MONOTONIC), au plus
+    # SETTLE_MAX_SKIP fois : une pose bornée par le capteur finit par passer.
+    SETTLE_MAX_SKIP = 8
+
+    def _settle(self, previous_exposure_us: int = 0) -> None:
+        """Repère posé juste AVANT le démarrage du flux ou l'envoi de la pose."""
+        longest_ns = max(self.exposure_us, previous_exposure_us) * 1000
+        self._settle_ns = time.monotonic_ns()
+        self._settle_end_ns = self._settle_ns + 2 * longest_ns + 1_000_000_000
+
+    def _wrong_exposure(self, md: dict) -> bool:
+        got = int(md.get("ExposureTime", 0))
+        if abs(got - self.exposure_us) <= max(0.1 * self.exposure_us, 2000):
+            return False
+        return int(md.get("SensorTimestamp", 0)) < getattr(self, "_settle_end_ns", 0)
+
+    def _capture_settled(self):
+        """capture_request() qui écarte les images à une autre pose que celle
+        demandée juste après un démarrage ou un changement (au plus
+        SETTLE_MAX_SKIP) ; l'appelant libère la requête rendue."""
+        from concurrent.futures import CancelledError
+        skipped = 0
+        while True:
+            try:
+                request = self._picam2.capture_request()
+            except CancelledError:
+                with self._lock:        # relance du flux en cours : attendre sa fin
+                    pass
+                if self._picam2 is None:
+                    raise RuntimeError("caméra fermée")
+                continue
+            if skipped >= self.SETTLE_MAX_SKIP or not self._wrong_exposure(request.get_metadata()):
+                return request
+            request.release()
+            skipped += 1
 
     def _frame_gain(self, md: dict) -> float:
         """Gain effectif d'une image d'après ses métadonnées libcamera."""
@@ -485,10 +557,13 @@ class CameraController:
         log.info("ClearHDR : %s", self.hdr)
 
     def set_exposure_us(self, exposure_us: int) -> None:
+        current = self.exposure_us
         self.exposure_us = max(1, int(exposure_us))
-        if self._picam2 is not None:
-            self._picam2.set_controls({"ExposureTime": self.exposure_us,
-                                       "FrameDurationLimits": self._frame_duration()})
+        if self.exposure_us == current:
+            return
+        self._settle(current)
+        self._write_controls({"ExposureTime": self.exposure_us,
+                              "FrameDurationLimits": self._frame_duration()}, current)
 
     def capture_raw_packed(self) -> tuple[bytes, FrameMeta]:
         """Capture une frame RAW empaquetée, sans dépaquetage ni traitement
@@ -497,7 +572,7 @@ class CameraController:
         if self._picam2 is None:
             raise RuntimeError("caméra non ouverte")
         mode = self.current_raw_mode
-        request = self._picam2.capture_request()
+        request = self._capture_settled()
         try:
             buf = request.make_buffer("raw")
             md = request.get_metadata()
@@ -545,7 +620,7 @@ class CameraController:
         if self._picam2 is None:
             raise RuntimeError("caméra non ouverte")
         mode = self.current_raw_mode
-        request = self._picam2.capture_request()
+        request = self._capture_settled()
         try:
             buf = request.make_buffer("raw")
             md = request.get_metadata()
