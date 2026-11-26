@@ -38,6 +38,9 @@ try { if (localStorage.getItem('minicam.theme') === 'night') document.documentEl
     <button id="btn-start" class="btn-primary">
       <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4l13 8-13 8z"/></svg>Démarrer
     </button>
+    <button id="btn-pause" class="hidden" title="Suspend l'empilement : le stack reste affiché, étirement, traitements, pose et gain restent réglables ; Reprendre continue le même stack (images ignorées le temps que le capteur applique une nouvelle pose ou un nouveau gain)">
+      <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg><span>Pause</span>
+    </button>
     <button id="btn-stop" class="btn-danger hidden">
       <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>Arrêter
     </button>
@@ -143,6 +146,8 @@ try { if (localStorage.getItem('minicam.theme') === 'night') document.documentEl
   <section class="view" aria-label="Aperçu du stack">
     <div class="viewport" id="preview-box">
       <canvas id="stack-canvas"></canvas>
+      <canvas id="live-canvas" hidden></canvas>
+      <span id="live-chip" class="view-chip" style="position:absolute;left:12px;bottom:12px;z-index:2;max-width:calc(100% - 24px);" hidden></span>
       <span id="preview-placeholder" class="placeholder">En attente d'images…</span>
       <div class="view-banner">
         <div id="gpu-warn" class="warn-box hidden">
@@ -151,6 +156,7 @@ try { if (localStorage.getItem('minicam.theme') === 'night') document.documentEl
         </div>
       </div>
       <div class="view-tools">
+        <button id="btn-live" aria-pressed="false" title="Direct de la caméra avant le lancement de l'empilement, avec les réglages de la page : seules les images retenues par la présélection de la carte si elle est active, toutes sinon">Direct</button>
         <button id="btn-zoom" aria-pressed="false" title="Taille réelle (1 pixel = 1 pixel) ou ajustée à la fenêtre">1:1</button>
         <button id="btn-fullscreen" aria-label="Plein écran" title="Plein écran">
           <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
@@ -252,6 +258,21 @@ try { if (localStorage.getItem('minicam.theme') === 'night') document.documentEl
           <label for="post-live" title="Applique ondelettes, débruitage et CLAHE à chaque aperçu pendant l'empilement (calcul sur le processeur, ~0,1–0,3 s par aperçu : aperçu un peu moins fluide)">En direct <span class="hint">sinon à la fin du stack</span></label>
           <input type="checkbox" id="post-live">
         </div>
+        <div class="field check">
+          <label for="lucky-net" title="Débruite l'empilement avant l'accentuation avec le réseau appris de la Multicam A7S (vidéos de planètes et de la Lune : deux moitiés des mêmes images gardées, sans image « propre »), calculé dans ce navigateur (carte graphique par WebGPU en HTTPS, sinon processeur, plus lent). Moins de grain : les ondelettes peuvent pousser plus fort. Le premier calcul charge le moteur et les modèles (~35 Mo, gardés en cache). Recalculé à chaque aperçu ; le FITS reste brut">Débruiter (réseau appris)</label>
+          <input type="checkbox" id="lucky-net">
+        </div>
+        <div class="slider">
+          <label for="lucky-sharp" title="Netteté apprise, appliquée à l'image débruitée : réseau entraîné à défaire le flou d'un empilement Lucky (diffraction, turbulence résiduelle) sur des images de sondes et de Hubble, sans chercher plus fin que l'échantillonnage. 100 % = correction apprise, moins = plus doux. Dosage sans recalcul ; les ondelettes restent disponibles en plus">Netteté apprise <span class="hint">réseau</span></label>
+          <input type="range" id="lucky-sharp" min="0" max="150" step="5" value="0">
+          <span class="range-val" id="lucky-sharp-val">non</span>
+        </div>
+        <div class="slider">
+          <label for="lucky-gen" title="Détails inventés, appliqués à l'image débruitée : réseau génératif entraîné à rendre des détails nets dans le style des images de sondes et de Hubble (festons, bords de bandes, cratères, rayons lunaires). Les détails sont plausibles, pas forcément réels. 100 % = correction apprise, moins = plus doux ; se cumule avec la netteté apprise. Dosage sans recalcul">Détails inventés <span class="hint">réseau</span></label>
+          <input type="range" id="lucky-gen" min="0" max="150" step="5" value="0">
+          <span class="range-val" id="lucky-gen-val">non</span>
+        </div>
+        <div id="lucky-net-status" class="note">Désactivé.</div>
         <div class="slider">
           <label for="wav-1">Ondelettes 1 <span class="hint">détail fin</span></label>
           <input type="range" id="wav-1" min="0" max="10" step="0.1" value="0">
@@ -312,9 +333,12 @@ try { if (localStorage.getItem('minicam.theme') === 'night') document.documentEl
   <span data-status="pi-power">Alimentation <b>—</b></span>
 </footer>
 
+<script src="/static/gain_badge.js"></script>
 <script src="/static/sensor_zone.js"></script>
 <script type="module">
 import { StreamingStacker } from './stacker.js';
+import { LuckyNets } from './nets_client.js';
+import { LivePreview } from './lucky_live.js';
 import { initShell } from './ui_shell.js';
 import { HistogramStrip, StatusBar } from './ui_widgets.js';
 import { SerFileSource, readSerHeader } from './ser_file_source.js';
@@ -364,6 +388,79 @@ try { elPostLive.checked = localStorage.getItem('lucky.postLive') === '1'; } cat
 elPostLive.addEventListener('change', () => {
     try { localStorage.setItem('lucky.postLive', elPostLive.checked ? '1' : '0'); } catch {}
     view()?.setPostLive(elPostLive.checked);
+});
+// Réseaux appris de la Multicam A7S calculés dans le navigateur (lucky_onnx.js),
+// avant les ondelettes ; choix gardés d'une visite à l'autre
+const elLuckyNet = document.getElementById('lucky-net'), elLuckyNetStatus = document.getElementById('lucky-net-status');
+const elLuckySharp = document.getElementById('lucky-sharp'), elLuckyGen = document.getElementById('lucky-gen');
+try { elLuckyNet.checked = localStorage.getItem('lucky.net') === '1'; } catch {}
+try { const v = localStorage.getItem('lucky.sharp'); if (v != null) elLuckySharp.value = v; } catch {}
+try { const v = localStorage.getItem('lucky.gen'); if (v != null) elLuckyGen.value = v; } catch {}
+const luckySharp = () => parseInt(elLuckySharp.value) / 100;
+const luckyGen = () => parseInt(elLuckyGen.value) / 100;
+const showLuckySharp = () => {
+    for (const el of [elLuckySharp, elLuckyGen]) {
+        document.getElementById(`${el.id}-val`).textContent = el.value === '0' ? 'non' : `${el.value} %`;
+    }
+};
+showLuckySharp();
+// moteur des réseaux pour le stacker (setNpuBackend) : un seul objet
+let luckyAvail = null, luckyBackend = null;
+LuckyNets.probe().catch(() => ({})).then((a) => {
+    luckyAvail = a;
+    if (a.available) luckyBackend = { lucky: new LuckyNets() };
+    const v = netView();
+    if (v) applyLuckyNet(v, false);
+    showLuckyNet();
+});
+// le direct (avant lancement) n'est pas traité : seulement un empilement
+const netView = () => { const v = view(); return v && v !== liveView ? v : null; };
+const LUCKY_EP = { webgpu: 'WebGPU', wasm: 'processeur' };
+function showLuckyNet() {
+    elLuckyNet.disabled = luckyAvail?.available === false;
+    elLuckySharp.disabled = luckyAvail?.sharp === false;
+    elLuckyGen.disabled = luckyAvail?.gen === false;
+    if (luckyAvail && !luckyAvail.available) {
+        elLuckyNetStatus.textContent = 'Modèles absents (opt/minicam/web/onnx, web/ort).';
+        return;
+    }
+    const v = netView(), st = v?.npuState ?? (elLuckyNet.checked || luckySharp() > 0 || luckyGen() > 0 ? 'stale' : 'off');
+    const e = v?.npuInfo, i = e?.lucky ? { ...e.lucky, totalMs: e.totalMs } : e;
+    elLuckyNetStatus.textContent = {
+        off: 'Désactivé.',
+        unavailable: 'Image non traitable.',
+        busy: 'Calcul en cours dans le navigateur…',
+        stale: 'En attente du prochain aperçu.',
+        error: `Erreur : ${i?.error ?? '?'}`,
+        ready: i?.ms ? `Fait (${LUCKY_EP[i.engine] ?? i.engine}) : débruitage ${i.ms.npu} ms`
+            + (i.ms.npu_sharp != null ? `, netteté ${i.ms.npu_sharp} ms` : '')
+            + (i.ms.npu_gen != null ? `, détails inventés ${i.ms.npu_gen} ms` : '')
+            + `, total ${(i.totalMs / 1000).toFixed(1)} s.` : 'Fait.',
+    }[st] ?? st;
+}
+function applyLuckyNet(s, listen = true) {
+    s.setNpuBackend(luckyBackend);
+    s.setNpuLucky(!!luckyBackend && elLuckyNet.checked);
+    s.setNpuLuckySharp(luckyBackend && luckyAvail?.sharp ? luckySharp() : 0);
+    s.setNpuLuckyGen(luckyBackend && luckyAvail?.gen ? luckyGen() : 0);
+    if (listen) s.addEventListener('npu', showLuckyNet);
+}
+elLuckySharp.addEventListener('input', () => {
+    try { localStorage.setItem('lucky.sharp', elLuckySharp.value); } catch {}
+    showLuckySharp();
+    netView()?.setNpuLuckySharp(luckyBackend ? luckySharp() : 0);
+    showLuckyNet();
+});
+elLuckyGen.addEventListener('input', () => {
+    try { localStorage.setItem('lucky.gen', elLuckyGen.value); } catch {}
+    showLuckySharp();
+    netView()?.setNpuLuckyGen(luckyBackend ? luckyGen() : 0);
+    showLuckyNet();
+});
+elLuckyNet.addEventListener('change', () => {
+    try { localStorage.setItem('lucky.net', elLuckyNet.checked ? '1' : '0'); } catch {}
+    netView()?.setNpuLucky(!!luckyBackend && elLuckyNet.checked);
+    showLuckyNet();
 });
 const postValues = () => ({
     wavelets:       elWav.map((e) => parseFloat(e.value)),
@@ -468,9 +565,39 @@ btnSerClear.addEventListener('click', () => {
 });
 
 let stacker   = null;
+
+// Pause : l'empilement s'arrête, le stack et les réglages restent actifs ;
+// pose ou gain changés pendant la pause -> images ignorées à la reprise
+const btnPause = document.getElementById('btn-pause');
+let pauseChanged = false, statusBeforePause = null;
+function showPause() {
+    const p = !!stacker?.paused;
+    btnPause.querySelector('svg').innerHTML = p ? '<path d="M7 4l13 8-13 8z"/>'
+        : '<rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>';
+    btnPause.querySelector('span').textContent = p ? 'Reprendre' : 'Pause';
+    btnPause.classList.toggle('btn-primary', p);
+}
+btnPause.addEventListener('click', () => {
+    if (!stacker) return;
+    if (!stacker.paused) {
+        stacker.pause();
+        pauseChanged = false;
+        statusBeforePause = { cls: elStatus.className, text: elStatus.textContent };
+        elStatus.className = 'badge connecting';
+        elStatus.textContent = 'En pause';
+    } else {
+        stacker.resume({ flush: pauseChanged ? 3 : 0 });
+        if (statusBeforePause) { elStatus.className = statusBeforePause.cls; elStatus.textContent = statusBeforePause.text; }
+    }
+    showPause();
+});
 // Dernier stack arrêté : reste affiché et réglable (ondelettes, étirement, export).
 let lastStacker = null;
-const view = () => stacker ?? lastStacker;
+// Direct avant lancement : rendu par un stacker non démarré (liveView), qui
+// reçoit les réglages d'étirement tant que le direct est montré.
+let liveView  = null;
+let liveShown = false;
+const view = () => stacker ?? (liveShown ? liveView : lastStacker);
 let totalSeen = 0;
 let accepted  = 0;
 
@@ -522,10 +649,12 @@ ctrlWs.connect();
 elGain.addEventListener('change', () => {
     if (elSync.checked) ctrlWs.setGain(parseFloat(elGain.value));
     if (stacker) stacker.flush(3);
+    if (stacker?.paused) pauseChanged = true;
 });
 elExpo.addEventListener('change', () => {
     if (elSync.checked) ctrlWs.setExposure(parseFloat(elExpo.value));
     if (stacker) stacker.flush(3);
+    if (stacker?.paused) pauseChanged = true;
 });
 
 // Sélection : fenêtre glissante (curseur %) ou pool élite (curseur taille)
@@ -726,17 +855,98 @@ function updateStats() {
         `Exposition : ${expS} s  |  Gain moy. : ${gainM}` + preselLine();
 }
 
+// Direct avant le lancement (lucky_live.js) : même flux et mêmes réglages que
+// l'empilement, donc les images retenues par la présélection de la carte.
+const liveCanvas = document.getElementById('live-canvas');
+const elLiveChip = document.getElementById('live-chip');
+const btnLive    = document.getElementById('btn-live');
+const live = new LivePreview(liveCanvas, (t) => { elLiveChip.textContent = t; }, {
+    render: (img, meta, lock) => liveView?.showFrame(img, lock),
+    stretch: (sample, lock) => liveView?.liveStretchParams(sample, lock) ?? null,
+});
+// Réglages d'étirement (balance, percentiles, β, gamma) : direct et stack
+function displayOptions() {
+    const { lo, hi, beta } = stretchValues();
+    return { awb: elAwb.checked, stretchLow: lo, stretchHigh: hi, stretchBeta: beta,
+             gamma: parseFloat(elGamma.value), discWhite: true };
+}
+function applyDisplay(s) {
+    const o = displayOptions();
+    s.setAWB(o.awb);
+    s.setStretch(o.stretchLow, o.stretchHigh, o.stretchBeta);
+    s.setGamma(o.gamma);
+}
+let liveWanted = false;  // Pi Zero 2 W : flux RAW seulement à la demande
+try { liveWanted = localStorage.getItem('lucky.live') === '1'; } catch {}
+
+function liveSettings() {
+    return {
+        wsUrl: WS_RAW, roi: parseRoi(elRoi.value), bitDepth: parseInt(elBitDepth.value),
+        format: elFormat.value, compression: elCompression.value,
+        preselect: parseFloat(elPreselect.value) || 0,
+    };
+}
+function liveOff() {
+    live.stop();
+    if (liveShown && lastStacker) applyDisplay(lastStacker);
+    liveShown = false;
+    liveCanvas.hidden = true;
+    elLiveChip.hidden = true;
+    canvas.hidden = false;
+    histStrip.setSource(canvas);
+}
+async function liveSync() {
+    btnLive.setAttribute('aria-pressed', String(liveWanted));
+    const on = liveWanted && !stacker && !elSerFile.files[0] && !document.hidden;
+    if (!on) {
+        liveOff();
+        if (!lastStacker) placeholder.style.display = '';
+        return;
+    }
+    if (!liveView) {
+        liveView = new StreamingStacker({ mode: 'lucky', canvas: liveCanvas, options: displayOptions() });
+        liveView.addEventListener('settings', () => live.relock());
+    }
+    else if (!liveShown) applyDisplay(liveView);
+    liveShown = true;
+    canvas.hidden = true;
+    liveCanvas.hidden = false;
+    histStrip.setSource(liveCanvas);
+    elLiveChip.hidden = false;
+    placeholder.style.display = 'none';
+    if (live.running) return;
+    elLiveChip.textContent = 'Direct · connexion…';
+    try { await live.start(liveSettings()); }
+    catch (e) { elLiveChip.textContent = `Direct indisponible : ${e.message}`; }
+    if (document.hidden) liveSync();   // onglet caché pendant la connexion
+}
+btnLive.addEventListener('click', () => {
+    liveWanted = !liveWanted;
+    try { localStorage.setItem('lucky.live', liveWanted ? '1' : '0'); } catch {}
+    liveSync();
+});
+for (const el of [elRoi, elBitDepth, elFormat, elCompression, elPreselect]) {
+    el.addEventListener('change', () => { if (live.running) live.update(liveSettings()); });
+}
+elSerFile.addEventListener('change', () => liveSync());
+// Onglet caché : le direct rend le flux /ws/raw, pour que l'aperçu de la page
+// Caméra reprenne (un empilement lancé, lui, continue en arrière-plan).
+document.addEventListener('visibilitychange', () => liveSync());
+liveSync();
+
 // Start stacking
 btnStart.addEventListener('click', async () => {
     // Un stack déjà en cours (double clic…) serait orphelin : flux /ws/raw et
     // workers continueraient sans pouvoir être arrêtés.
     if (stacker) { stacker.stop(); stacker = null; }
+    liveOff();   // le direct cède le flux /ws/raw à l'empilement
     if (isMp4(elSerFile.files[0]) && !mp4Header) {
         elStats.textContent = elMp4Info.textContent || 'Vidéo illisible';
         return;
     }
     btnStart.classList.add('hidden');
     btnStop.classList.remove('hidden');
+    btnPause.classList.remove('hidden');
     btnReset.disabled    = true;
     btnSavePng.disabled  = true;
     btnSaveFits.disabled = true;
@@ -792,6 +1002,7 @@ btnStart.addEventListener('click', async () => {
         updateStatusBar();
     });
 
+    applyLuckyNet(stacker);
     stacker.addEventListener('preview', () => {
         updateStats();   // compteurs après empilement (l'événement 'frame' les précède)
         placeholder.style.display = 'none';
@@ -859,6 +1070,7 @@ btnStop.addEventListener('click', async () => {
     elStatus.textContent = 'Déconnecté';
     _resetUI();
     btnReset.disabled = false;
+    liveSync();
 });
 
 btnReset.addEventListener('click', () => {
@@ -873,7 +1085,7 @@ btnReset.addEventListener('click', () => {
 });
 
 btnSavePng.addEventListener('click', () => {
-    savePng(canvas, `lucky_${formatDate()}.png`);
+    savePng(liveShown ? liveCanvas : canvas, `lucky_${formatDate()}.png`);
 });
 
 btnSaveFits.addEventListener('click', async () => {
@@ -894,6 +1106,8 @@ function _resetUI() {
     elMp4Scale.disabled = elMp4Crop.disabled = false;
     btnStart.classList.remove('hidden');
     btnStop.classList.add('hidden');
+    btnPause.classList.add('hidden');
+    showPause();
     btnReset.disabled = false;
 }
 

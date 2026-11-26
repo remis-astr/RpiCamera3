@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -96,6 +96,16 @@ async def ws_control(websocket: WebSocket) -> None:
             await websocket.send_text(json.dumps(resp))
     except WebSocketDisconnect:
         pass
+
+
+@router.get("/api/gain_info")
+async def gain_info(request: Request) -> JSONResponse:
+    """Plafond du gain et bascule LCG/HCG (gain_badge.js des pages Multicam) :
+    gain effectif, hcg null si le driver n'a pas la bascule."""
+    camera = request.app.state.camera
+    thr = camera.profile.hcg_threshold if camera.hcg_available else None
+    return JSONResponse({"gain": camera.gain, "gain_max": camera.gain_max,
+                         "hcg": {"threshold": thr, "active": bool(camera.hcg)} if thr else None})
 
 
 @router.get("/system/health")

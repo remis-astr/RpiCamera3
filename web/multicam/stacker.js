@@ -2,9 +2,11 @@
 
 import { WsFrameReceiver } from './ws_frame_receiver.js';
 import { autoStretchParams, autoStretchRender, removeGreen8, localContrast8, stretchLum, curveLum,
-         localContrastLum, composeRender, AUTO_STRETCH_DEFAULTS } from './auto_stretch.js';
+         localContrastLum, composeRender, AUTO_STRETCH_DEFAULTS, DITHER } from './auto_stretch.js';
 import { hdrCompress, fxHeavy, FX_DEFAULTS } from './render_fx.js';
 import { applyDeconv } from './deconv.js';
+import { mosaicCorrection } from './dso_stacker.js';
+import { autoCropRect, rectStillCovered, cropSnap, cropPlane, clampRect } from './stack_crop.js';
 
 // Bayer pattern string → integer (OpenCV inverted naming : BG=RGGB, RG=BGGR, ...)
 const BAYER_INT = { RGGB: 0, BGGR: 1, GRBG: 2, GBRG: 3 };
@@ -76,11 +78,11 @@ function meanBrightness(float32Buf, w, h) {
 
 // black : niveau de noir du capteur (0–1), retiré avant les moyennes — sinon
 // le piédestal, identique sur les 3 canaux, tire les gains vers 1.
-function computeAWBGains(float32Buf, w, h, black = 0) {
+function computeAWBGains(float32Buf, w, h, black = 0, step = 16) {
     const rgba = new Float32Array(float32Buf);
     const n    = w * h;
     let sumR = 0, sumG = 0, sumB = 0, count = 0;
-    for (let i = 0; i < n; i += 16) {
+    for (let i = 0; i < n; i += step) {
         const r = rgba[i*4] - black, g = rgba[i*4+1] - black, b = rgba[i*4+2] - black;
         // Ignore le fond quasi noir (bruit de lecture) pour ne pas biaiser
         // la moyenne — même seuil que meanBrightness().
@@ -305,52 +307,24 @@ function applyObjectSaturation(d, n, amount, thr) {
 // Preview stretch : percentiles sur échantillon 1/16, LUT arcsinh, rendu canvas
 // ---------------------------------------------------------------------------
 
-// gamma : exposant appliqué après l'étirement (> 1 assombrit les tons moyens
-// et fait ressortir les détails d'une planète claire ; 1 = inchangé).
-// discWhite : point blanc = percentile `high` des pixels de l'objet (> 30 %
-// de son niveau max au-dessus du fond) et non de toute l'image — sinon, sur
-// une petite planète, le 99,9 % de l'image tombe dans le disque et ses zones
-// claires partent au blanc. black : niveau de noir du capteur (0–1), retiré
-// avant la balance des blancs (le piédestal multiplié par les gains R/B
-// teintait le fond).
-function stretchToCanvas(float32Buf, w, h, canvas, low, high, beta = 0, awbGains = null,
-                         contrast = 0, clahe = 0, saturation = 1, bgNeutral = false,
-                         removeGreen = false, localContrast = 0,
-                         gamma = 1, discWhite = false, black = 0, objSat = null) {
-    const rgba = new Float32Array(float32Buf);
-    const n    = w * h;
-    // Fond neutre : médianes R, G, B ramenées à leur moyenne (retire la
-    // dominante du ciel ; additif, n'affecte pas les rapports des étoiles)
-    if (bgNeutral) {
-        // tableaux typés : tri numérique natif, ~10× plus rapide qu'Array.sort
-        const cap = Math.ceil(n / 16);
-        const ch = [new Float32Array(cap), new Float32Array(cap), new Float32Array(cap)];
-        let cnt = 0;
-        for (let i = 0; i < n; i += 16) {
-            if (rgba[i*4+3] <= 0) continue;   // pixel jamais couvert (stack ciel profond)
-            ch[0][cnt] = rgba[i*4]; ch[1][cnt] = rgba[i*4+1]; ch[2][cnt] = rgba[i*4+2]; cnt++;
-        }
-        if (cnt) {
-            const med = ch.map((a) => a.subarray(0, cnt).sort()[cnt >> 1]);
-            const m = (med[0] + med[1] + med[2]) / 3;
-            for (let i = 0; i < n; i++) {
-                rgba[i*4] -= med[0] - m; rgba[i*4+1] -= med[1] - m; rgba[i*4+2] -= med[2] - m;
-            }
-        }
-    }
+// Paramètres de l'étirement manuel : percentiles sur un pixel sur `step`,
+// LUT 8 bits (arcsinh, gamma, contraste), gains de balance. Partagés par
+// stretchToCanvas et le direct WebGPU de Lucky Stack (lucky_live.js).
+function manualStretchParams(rgba, n, low, high, beta, awbGains, contrast, gamma, discWhite, black,
+                             step = 16) {
     const [gR, gG, gB] = awbGains ?? [1, 1, 1];
 
     // Percentiles de luminance (échantillon 1/16 pour rapidité). Sans
     // discWhite, sur la luminance AVANT balance des blancs (historique, Live
     // Stack : gains proches de 1 sur des images déjà équilibrées).
-    const all = new Float32Array(Math.ceil(n / 16));
+    const all = new Float32Array(Math.ceil(n / step));
     // discWhite : point blanc sur le canal le plus haut APRÈS les gains de
     // balance des blancs. Sur un RAW (vert dominant, gains R/B nettement > 1),
     // un point blanc pris sur la luminance avant les gains laissait R et B
     // dépasser : les zones claires de la planète partaient au blanc.
     const peaks = discWhite ? new Float32Array(all.length) : null;
     let ns = 0;
-    for (let i = 0; i < n; i += 16) {
+    for (let i = 0; i < n; i += step) {
         const lum = 0.299 * rgba[i*4] + 0.587 * rgba[i*4+1] + 0.114 * rgba[i*4+2];
         if (lum <= 0) continue;
         if (peaks) {
@@ -362,7 +336,7 @@ function stretchToCanvas(float32Buf, w, h, canvas, low, high, beta = 0, awbGains
         }
         ns++;
     }
-    if (!ns) return;
+    if (!ns) return null;
     const samples = all.subarray(0, ns).sort();
     const lo  = samples[Math.max(0, Math.floor(low  * samples.length))];
     let   hi  = samples[Math.min(samples.length - 1, Math.floor(high * samples.length))];
@@ -381,9 +355,10 @@ function stretchToCanvas(float32Buf, w, h, canvas, low, high, beta = 0, awbGains
     const rng = Math.max(hi - lo, 1e-7);
 
     // LUT 4096 entrées : [lo, hi] → [0, 255] via arcsinh(β·x)/arcsinh(β)
-    // β=0 → stretch linéaire (compatible ascendant)
+    // β=0 → stretch linéaire (compatible ascendant) ; valeurs non arrondies,
+    // l'arrondi en 8 bits se fait au rendu, après tramage (DITHER)
     const LUT    = 4096;
-    const lut    = new Uint8Array(LUT);
+    const lut    = new Float32Array(LUT);
     const abeta  = beta > 0 ? Math.asinh(beta) : 1;
     // Contraste : sigmoïde centrée sur 0.5, normalisée pour garder 0→0 et 1→1
     // (contrast 0 → identité, 1 → pente ×~3 au milieu).
@@ -395,30 +370,173 @@ function stretchToCanvas(float32Buf, w, h, canvas, low, high, beta = 0, awbGains
         let s      = beta > 0 ? Math.asinh(beta * norm) / abeta : norm;
         if (gamma !== 1) s = Math.pow(s, gamma);
         if (kS > 0) s = (sig(s) - s0) / (s1 - s0);
-        lut[i]     = Math.min(255, Math.round(s * 255));
+        lut[i]     = Math.min(255, s * 255);
     }
 
+    return { lo, scale: (LUT - 1) / rng, lut, gains: [gR, gG, gB] };
+}
+
+// gamma : exposant appliqué après l'étirement (> 1 assombrit les tons moyens
+// et fait ressortir les détails d'une planète claire ; 1 = inchangé).
+// discWhite : point blanc = percentile `high` des pixels de l'objet (> 30 %
+// de son niveau max au-dessus du fond) et non de toute l'image — sinon, sur
+// une petite planète, le 99,9 % de l'image tombe dans le disque et ses zones
+// claires partent au blanc. black : niveau de noir du capteur (0–1), retiré
+// avant la balance des blancs (le piédestal multiplié par les gains R/B
+// teintait le fond).
+// Fond neutre : décalage par canal qui ramène les médianes R, G, B à leur
+// moyenne (pixels couverts, échantillon 1/16 ; tableaux typés : tri numérique
+// natif, ~10× plus rapide qu'Array.sort)
+function neutralShift(rgba, n) {
+    const cap = Math.ceil(n / 16);
+    const ch = [new Float32Array(cap), new Float32Array(cap), new Float32Array(cap)];
+    let cnt = 0;
+    for (let i = 0; i < n; i += 16) {
+        if (rgba[i*4+3] <= 0) continue;   // pixel jamais couvert (stack ciel profond)
+        ch[0][cnt] = rgba[i*4]; ch[1][cnt] = rgba[i*4+1]; ch[2][cnt] = rgba[i*4+2]; cnt++;
+    }
+    if (!cnt) return [0, 0, 0];
+    const med = ch.map((a) => a.subarray(0, cnt).sort()[cnt >> 1]);
+    const m = (med[0] + med[1] + med[2]) / 3;
+    return [med[0] - m, med[1] - m, med[2] - m];
+}
+
+function applyShift(rgba, n, off) {
+    for (let i = 0; i < n; i++) { rgba[i*4] -= off[0]; rgba[i*4+1] -= off[1]; rgba[i*4+2] -= off[2]; }
+}
+
+// Rendu 8 bits par la table de l'étirement manuel (sans tramage)
+function manualRender(rgba, n, P, black, out) {
+    const { lo, scale, lut, gains } = P, LUT = lut.length;
+    for (let i = 0; i < n; i++) {
+        for (let ch = 0; ch < 3; ch++) {
+            const v = (rgba[i*4+ch] - black) * gains[ch];
+            const u = Math.max(0, Math.min(LUT - 1, (v - lo) * scale)), k = u | 0;
+            out[i*4+ch] = k + 1 < LUT ? lut[k] + (u - k) * (lut[k + 1] - lut[k]) : lut[k];
+        }
+        out[i*4+3] = 255;
+    }
+}
+
+function stretchToCanvas(float32Buf, w, h, canvas, low, high, beta = 0, awbGains = null,
+                         contrast = 0, clahe = 0, saturation = 1, bgNeutral = false,
+                         removeGreen = false, localContrast = 0,
+                         gamma = 1, discWhite = false, black = 0, objSat = null, fixed = null, stars = null,
+                         hdr = 0) {
+    const rgba = new Float32Array(float32Buf);
+    const n    = w * h;
+    // Fond neutre : médianes R, G, B ramenées à leur moyenne (retire la
+    // dominante du ciel ; additif, n'affecte pas les rapports des étoiles)
+    if (bgNeutral) applyShift(rgba, n, neutralShift(rgba, n));
+    // fixed : paramètres d'un rendu précédent (direct, pose ou gain changés)
+    const P = fixed ?? manualStretchParams(rgba, n, low, high, beta, awbGains, contrast, gamma, discWhite, black);
+    if (!P) return null;
+    const { lo, scale, lut, gains } = P;
+    const LUT = lut.length;
+
     // Rendu via LUT (lookup seul par pixel — ~5 ms pour 1920×1080)
-    const scale = (LUT - 1) / rng;
-    const gains = [gR, gG, gB];
     canvas.width  = w;
     canvas.height = h;
     const idata = new ImageData(w, h);
     const d     = idata.data;
+    // compression HDR (render_fx.hdrCompress, comme en étirement automatique) :
+    // sur la valeur affichée du canal le plus haut, avant la quantification 8 bits
+    // (pas de paliers) ; un même gain pour les trois canaux (couleurs gardées)
+    let gain = null;
+    if (hdr > 0) {
+        const fI = new Float32Array(n);
+        for (let i = 0; i < n; i++) {
+            let m = 0;
+            for (let ch = 0; ch < 3; ch++) {
+                const u = Math.max(0, Math.min(LUT - 1, ((rgba[i*4+ch] - black) * gains[ch] - lo) * scale)), k = u | 0;
+                const s = k + 1 < LUT ? lut[k] + (u - k) * (lut[k + 1] - lut[k]) : lut[k];
+                if (s > m) m = s;
+            }
+            fI[i] = m / 255;
+        }
+        const fc = hdrCompress(fI, w, h, hdr);
+        gain = new Float32Array(n);
+        for (let i = 0; i < n; i++) gain[i] = fI[i] > 1e-4 ? fc[i] / fI[i] : 1;
+    }
     for (let i = 0; i < n; i++) {
+        const g = gain ? gain[i] : 1;
         for (let ch = 0; ch < 3; ch++) {
             const v      = (rgba[i*4+ch] - black) * gains[ch];
-            const idx    = Math.max(0, Math.min(LUT - 1, Math.round((v - lo) * scale)));
-            d[i*4 + ch]  = lut[idx];
+            // table interpolée puis tramée (DITHER) ; arrondi par le Uint8ClampedArray
+            const u      = Math.max(0, Math.min(LUT - 1, (v - lo) * scale)), k = u | 0;
+            const s      = k + 1 < LUT ? lut[k] + (u - k) * (lut[k + 1] - lut[k]) : lut[k];
+            d[i*4 + ch]  = s * g + DITHER[(i * 4 + ch) & 0xffff];
         }
         d[i*4 + 3] = 255;
     }
-    if (removeGreen) removeGreen8(d, w, h);
     localContrast8(d, w, h, localContrast);
+    // étoiles remises (retrait des étoiles) avant les retouches de couleur :
+    // le vert retiré et la saturation s'appliquent aussi à elles
+    if (stars) recomposeStarsData(d, stars.T, n, stars.amount);
+    if (removeGreen) removeGreen8(d, w, h);
     applyClahe(d, w, h, clahe);
     applySaturation(d, n, saturation);
     if (objSat) applyObjectSaturation(d, n, objSat.amount, objSat.threshold);
     canvas.getContext('2d').putImageData(idata, 0, 0);
+    return P;
+}
+
+// Recomposition des étoiles (retrait des étoiles NPU), dans l'espace
+// affiché : l'image d'origine (sans étoiles + couche d'étoiles linéaire) et
+// l'image sans étoiles sont rendues avec les mêmes paramètres, ceux de
+// l'étirement automatique de l'image d'origine (β × facteur « Étirement des
+// étoiles ») ou, en étirement manuel, ceux de l'image affichée ; la couche « écran » qui fait passer de l'une à l'autre,
+// T = 1 − (1 − origine) / (1 − sans étoiles), est fondue en mode écran sur
+// le rendu de l'image sans étoiles par la page (nébuleuse étirée fort). À ×1
+// et même étirement, on retrouve exactement l'image d'origine : étoiles de
+// même taille, même couleur, même balance des blancs.
+function starScreenLayer(starless, stars, w, h, target, factor, manual = null) {
+    const n = w * h, orig = new Float32Array(starless);
+    for (let i = 0; i < n; i++) {
+        orig[4 * i] += stars[4 * i]; orig[4 * i + 1] += stars[4 * i + 1]; orig[4 * i + 2] += stars[4 * i + 2];
+    }
+    const R0 = new Uint8ClampedArray(4 * n), S0 = new Uint8ClampedArray(4 * n);
+    if (manual) {
+        // étirement manuel de la page : mêmes paramètres que l'image affichée
+        // (calculés sur l'image sans étoiles, fond neutre compris), β × facteur
+        const sl = new Float32Array(starless);
+        if (manual.bgNeutral) { const off = neutralShift(sl, n); applyShift(sl, n, off); applyShift(orig, n, off); }
+        const m = manual;
+        const P = m.fixed ?? manualStretchParams(sl, n, m.low, m.high, m.beta * factor, m.awbGains, m.contrast,
+                                                 m.gamma, m.discWhite, m.black);
+        if (!P) return null;
+        manualRender(orig, n, P, m.black, R0);
+        manualRender(sl, n, P, m.black, S0);
+    } else {
+        const p0 = autoStretchParams(orig, w, h, {}, 1, target);
+        if (!p0) return null;
+        const p = { ...p0, beta: p0.beta * factor };
+        autoStretchRender(orig, w, h, p, R0);
+        autoStretchRender(starless, w, h, p, S0);
+    }
+    const T = new Uint8ClampedArray(3 * n);
+    for (let i = 0; i < n; i++) {
+        for (let c = 0; c < 3; c++) {
+            const r = R0[4 * i + c], s = S0[4 * i + c];
+            T[3 * i + c] = r > s ? 255 * (r - s) / (255 - s || 1) : 0;
+        }
+        // cœur écrêté à l'affichage : après la balance des blancs, les canaux
+        // saturés n'atteignent pas tous le blanc (cœurs violacés, M81) -> même
+        // valeur pour les trois, la plus forte
+        if (Math.max(R0[4 * i], R0[4 * i + 1], R0[4 * i + 2]) >= 250) {
+            const t = Math.max(T[3 * i], T[3 * i + 1], T[3 * i + 2]);
+            T[3 * i] = T[3 * i + 1] = T[3 * i + 2] = t;
+        }
+    }
+    return T;
+}
+
+function recomposeStarsData(d, T, n, amount) {
+    const a = amount / 255;
+    for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) {
+        const t = Math.min(1, a * T[3 * i + c]);
+        if (t > 0) d[4 * i + c] = 255 - (255 - d[4 * i + c]) * (1 - t);
+    }
 }
 
 // Étirement automatique (auto_stretch.js) : arcsinh à couleurs préservées,
@@ -428,9 +546,10 @@ function stretchToCanvas(float32Buf, w, h, canvas, low, high, beta = 0, awbGains
 // la finition lourde passe par le worker (StreamingStacker._fxRender).
 function autoStretchToCanvas(float32Data, w, h, canvas, state, key,
                              { target = null, localContrast = 0, removeGreen = false,
-                               count = 1, clahe = 0, saturation = 1, objSat = null, fx = null } = {}) {
+                               count = 1, clahe = 0, saturation = 1, objSat = null, fx = null,
+                               params = null, stars = null } = {}) {
     const rgba = float32Data instanceof Float32Array ? float32Data : new Float32Array(float32Data);
-    const p = autoStretchParams(rgba, w, h, state, key, target, { count });
+    const p = params ?? autoStretchParams(rgba, w, h, state, key, target, { count });
     if (!p) return null;
     const idata = new ImageData(w, h);
     if (fx && (fx.hdr > 0 || fx.converge > 0 || fx.chroma > 0)) {
@@ -442,13 +561,17 @@ function autoStretchToCanvas(float32Data, w, h, canvas, state, key,
     } else {
         autoStretchRender(rgba, w, h, p, idata.data, { localContrast });
     }
-    finishCanvas(idata, canvas, { removeGreen, clahe, saturation, objSat });
+    finishCanvas(idata, canvas, { removeGreen, clahe, saturation, objSat, stars });
     return p;
 }
 
-// Retouches 8 bits communes (vert, CLAHE, saturations) puis affichage
-function finishCanvas(idata, canvas, { removeGreen = false, clahe = 0, saturation = 1, objSat = null } = {}) {
+// Retouches 8 bits communes (étoiles remises, vert, CLAHE, saturations) puis affichage
+function finishCanvas(idata, canvas, { removeGreen = false, clahe = 0, saturation = 1, objSat = null,
+                                      stars = null } = {}) {
     const { width: w, height: h } = idata;
+    // étoiles remises (retrait des étoiles) : après l'étirement, le contraste local et
+    // les finitions, avant les retouches de couleur (vert, saturation) qui les concernent aussi
+    if (stars) recomposeStarsData(idata.data, stars.T, w * h, stars.amount);
     if (removeGreen) removeGreen8(idata.data, w, h);
     applyClahe(idata.data, w, h, clahe);
     applySaturation(idata.data, w * h, saturation);
@@ -585,6 +708,26 @@ export class StreamingStacker extends EventTarget {
         this._finished         = false;
         this._lastSnap         = null;   // dernier snapshot du stack, re-rendu sans le GPU
         this._renderPending    = false;
+        // Débruitage NPU de l'empilement affiché (alignement étoiles, Bayer) :
+        // correction RVB liée à un snapshot, ajoutée au rendu seulement
+        this._npuOn            = false;   // au moins une opération NPU demandée
+        this._npuOps           = { denoise: false, starless: false, gradient: false, coma: 0, clean: true, lucky: false, luckySharp: 0, luckyGen: 0 };
+        // recadrage de l'aperçu avant toute la chaîne (stack_crop.js) : 'off' | 'auto' | 'manual'
+        this._cropMode         = 'off';
+        this._cropManual       = null;   // { x, y, w, h } en pixels de l'image entière
+        this._cropAuto         = null;
+        this._fullSnap         = null;   // dernier aperçu entier (avant recadrage)
+        this._npuDn            = null;   // { src: snapshot, corr: RGBA float32, stars: RGBA float32 | null }
+        // recomposition des étoiles sur l'image sans étoiles étirée : part
+        // (0 = sans étoiles, 1 = toutes) et facteur de β de leur étirement
+        // (1 = celui de l'image d'origine, < 1 = plus linéaire)
+        this._starMix          = { amount: 1, stretch: 1 };
+        this._npuBusy          = false;
+        this.npuInfo           = null;   // { ms, sigma, transferMs } | { error }
+        // Réseaux calculés dans le navigateur (Multicam Pi, sans NPU) : null =
+        // routes /npu/* de la carte ; sinon { lucky: LuckyOnnx, stack: StackDnOnnx }
+        // (nets_client.js : lucky_onnx.js, stackdn_onnx.js dans un worker), même contrat que les routes
+        this._npuBackend       = null;
 
         // Workers (créés dans start())
         this._analyzeWorker = null;
@@ -672,6 +815,7 @@ export class StreamingStacker extends EventTarget {
         // wsUrl peut aussi être une source déjà construite ayant l'interface de
         // WsFrameReceiver (ex. SerFileSource pour rejouer un fichier SER).
         this._receiver = typeof wsUrl === 'string' ? new WsFrameReceiver(wsUrl) : wsUrl;
+        this._fileSource = typeof wsUrl !== 'string';   // rejeu de fichiers : la pause retient l'image
         if (typeof wsUrl === 'string') this._receiver.setFlowControl(this._flowCredits);
         this._receiver.onFrame = (pixels, meta) => this._onFrame(pixels, meta);
         this._receiver.setPreselect?.(this._preselect);   // sources fichier : sans objet
@@ -679,8 +823,27 @@ export class StreamingStacker extends EventTarget {
                                    this._initialCompression);
     }
 
+    /**
+     * Pause : plus aucune image empilée, le stack et tous les réglages
+     * d'affichage restent actifs (re-rendu du dernier snapshot). Caméra : les
+     * images reçues sont ignorées (leur crédit de flux est rendu) ; rejeu de
+     * fichiers : l'image reçue est retenue et la source attend la reprise.
+     */
     pause()  { this._paused = true; }
-    resume() { this._paused = false; }
+    get paused() { return this._paused; }
+
+    /**
+     * Reprise ; flush : nombre d'images à ignorer d'abord (pose, gain ou mode
+     * changés pendant la pause : le capteur met quelques images à les
+     * appliquer).
+     */
+    resume({ flush = 0 } = {}) {
+        this._paused = false;
+        if (flush > 0 && !this._fileSource) this.flush(flush);
+        const held = this._held;
+        this._held = null;
+        if (held && !this._stopped) this._onFrame(...held);
+    }
 
     stop() {
         this._stopped = true;
@@ -707,7 +870,10 @@ export class StreamingStacker extends EventTarget {
         this._lastSharpness   = 0;
         this._exposureHist    = [];
         this._lastSnap        = null;
+        this._fullSnap        = null;
+        this._cropAuto        = null;
         this._deconv          = null;   // déconvolution liée à l'ancien stack
+        this._npuDn           = null;
         this._autoState       = {};
         this.lastAutoStretch  = null;
         this._finished        = false;
@@ -803,6 +969,336 @@ export class StreamingStacker extends EventTarget {
         this._deconvWorker = null;
         this._deconvReject?.(new Error('annulée'));
         this._deconvReject = null;
+    }
+
+    /**
+     * Débruitage de l'empilement affiché par le NPU de la carte (route
+     * /npu/stackdn, minicam/stackdn.py) : le dernier snapshot est envoyé
+     * sous forme de mosaïque, la correction revient et s'ajoute au rendu ;
+     * chaque nouvel aperçu est redébruité (un envoi à la fois, le plus
+     * récent d'abord). Le FITS reste brut. Événement 'npu' à chaque
+     * changement d'état (npuState, npuInfo).
+     */
+    setNpuDenoise(on) { this._setNpu({ denoise: !!on }); }
+
+    /**
+     * Réseaux calculés dans le navigateur au lieu du NPU de la carte :
+     * { lucky?: LuckyOnnx, stack?: StackDnOnnx } ou null (routes /npu/*).
+     */
+    setNpuBackend(b) {
+        if (b === this._npuBackend) return;
+        this._npuBackend = b;
+        this._npuDn = null;
+        this.npuInfo = null;
+        this._setNpu({});
+    }
+
+    /** Débruitage de l'empilement RVB du Lucky Stack (NPU, minicam/luckydn.py), avant l'accentuation. */
+    setNpuLucky(on) { this._setNpu({ lucky: !!on }); }
+
+    /** Netteté apprise du Lucky Stack (luckysharp.nb, sur l'image débruitée), dose 0–1,5 ;
+     *  recalcul seulement quand elle passe de 0 à > 0 (couche gardée, dosée au rendu). */
+    setNpuLuckySharp(v) {
+        const a = Math.max(0, Math.min(1.5, +v || 0));
+        if ((a > 0) === (this._npuOps.luckySharp > 0)) {
+            this._npuOps.luckySharp = a;
+            this._luckyCompose(this._npuDn);
+            this._scheduleRender();
+            return;
+        }
+        this._setNpu({ luckySharp: a });
+    }
+
+    /** Détails inventés du Lucky Stack (luckysharp_gen.nb, génératif), dose 0–1,5 ; comme la netteté. */
+    setNpuLuckyGen(v) {
+        const a = Math.max(0, Math.min(1.5, +v || 0));
+        if ((a > 0) === (this._npuOps.luckyGen > 0)) {
+            this._npuOps.luckyGen = a;
+            this._luckyCompose(this._npuDn);
+            this._scheduleRender();
+            return;
+        }
+        this._setNpu({ luckyGen: a });
+    }
+
+    // correction affichée du Lucky Stack = débruitage (si demandé) + doses × couches de netteté
+    _luckyCompose(d) {
+        if (!d?.luckyDn) return;
+        const o = this._npuOps, a = o.luckySharp, g = o.luckyGen ?? 0, c = d.corr, dn = d.luckyDn;
+        const sh = d.luckyLayers?.sharp, gn = d.luckyLayers?.gen;
+        for (let i = 0; i < c.length; i++) c[i] = (o.lucky ? dn[i] : 0) + (sh ? a * sh[i] : 0) + (gn ? g * gn[i] : 0);
+    }
+
+    /** Aperçu que la carte peut traiter : mosaïque (Live Stack) ou RVB (Lucky Stack). */
+    _npuCan(snap) {
+        return !!(snap?.mosaic || ((this._npuOps.lucky || this._npuOps.luckySharp > 0 || this._npuOps.luckyGen > 0) && snap?.data && snap.data.length === 4 * snap.width * snap.height));
+    }
+
+    /** Retrait des étoiles de l'empilement affiché (NPU, minicam/starless.py), même mécanisme. */
+    setNpuStarless(on) { this._setNpu({ starless: !!on }); }
+
+    /** Retrait du gradient de l'empilement affiché (CPU de la carte, minicam/gradient.py), même mécanisme. */
+    setNpuGradient(on) { this._setNpu({ gradient: !!on }); }
+
+    /** Correction de la coma sur la couche d'étoiles (minicam/coma.py), force 0–1 ; seulement avec le retrait des étoiles. */
+    /** Nettoyage des résidus d'étoiles de l'image sans étoiles (minicam/residue.py) ; avec le retrait des étoiles. */
+    setNpuClean(on) { this._setNpu({ clean: !!on }); }
+
+    setNpuComa(v) { this._setNpu({ coma: Math.max(0, Math.min(1, +v || 0)) }); }
+
+    /** Recomposition des étoiles : { amount 0–1,5, stretch = facteur de β } (sans recalcul NPU). */
+    setStarMix(o) { Object.assign(this._starMix, o); this._scheduleRender(); }
+
+    // Correction de la carte applicable à l'aperçu courant : la sienne, ou en
+    // attendant la précédente (même stack, même taille ; il change peu d'un
+    // aperçu à l'autre) : les étoiles ne reviennent plus le temps du calcul
+    get _npuApplied() {
+        const d = this._npuDn, snap = this._lastSnap;
+        return this._npuOn && d && snap && d.key === this._npuKey
+            && d.src.width === snap.width && d.src.height === snap.height ? d : null;
+    }
+
+    /** L'aperçu affiché est l'image sans étoiles de la carte (couche d'étoiles disponible). */
+    get _starlessShown() {
+        return !!(this._npuOps.starless && this._npuApplied?.stars);
+    }
+
+    /**
+     * Image linéaire pour la carte de forme des étoiles : avec le retrait des
+     * étoiles, l'image recomposée (sans étoiles + couche d'étoiles corrigée de
+     * la coma) ; sinon le dernier aperçu. Même objet tant qu'elle ne change pas.
+     */
+    get shapeSource() {
+        const snap = this._lastSnap;
+        if (!snap || !this._starlessShown) return snap ?? null;
+        const d = this._npuApplied;
+        if (d.shapeSrc?.snap !== snap) {
+            const data = new Float32Array(snap.data), c = d.corr, st = d.stars;
+            for (let i = 0; i < data.length; i++) data[i] += c[i] + st[i];
+            d.shapeSrc = { snap, data, width: snap.width, height: snap.height };
+        }
+        return d.shapeSrc;
+    }
+
+    // Finitions effectives : « Réduction des étoiles » neutralisée avec le retrait
+    // des étoiles (elle travaillerait sur une image sans étoiles et entamerait la
+    // nébuleuse ; « Étoiles remises » joue ce rôle)
+    get _fxEff() {
+        return this._npuOn && this._npuOps.starless && this._fx.stars > 0 ? { ...this._fx, stars: 0 } : this._fx;
+    }
+
+    // Couche « écran » des étoiles (8 bits RVB) à fondre dans le rendu
+    // courant, ou null ; calculée une fois par aperçu et réglage d'étirement.
+    // Déconvolution affichée : appliquée à la couche d'étoiles (part de
+    // l'écart déconvolué proportionnelle à la part des étoiles dans le pixel).
+    get _starLayer() {
+        const d = this._npuApplied, snap = this._lastSnap;
+        if (!this._starlessShown || this._starMix.amount <= 0) return null;
+        const target = this._stretchTarget ?? this.lastAutoStretch?.target ?? 0.15;
+        const dc = this._deconvOpts, dcOn = !!(dc?.enabled && this._deconv?.src === snap);
+        const manual = this._stretchMode === 'manual' ? {
+            low: this._stretchLow, high: this._stretchHigh, beta: this._stretchBeta, contrast: this._contrast,
+            gamma: this._gamma, discWhite: this._discWhite, black: this._blackLevel, bgNeutral: this._bgNeutral,
+            awbGains: this._awbEnabled ? computeAWBGains(snap.data, snap.width, snap.height, this._blackLevel) : null,
+            fixed: this._fixed?.manual ?? null,
+        } : null;
+        const key = `${this._starMix.stretch}|${target.toFixed(3)}|`
+            + (dcOn ? `${dc.antiRing}|${dc.noiseK}|${dc.starFrac}` : '-')
+            + (manual ? `|m${JSON.stringify({ ...manual, fixed: !!manual.fixed })}` : '');
+        if (d.T === undefined || d.Tkey !== key || d.Tsnap !== snap) {
+            const { width: w, height: h } = snap, n = w * h;
+            const sl = new Float32Array(snap.data), c = d.corr;
+            for (let i = 0; i < sl.length; i++) sl[i] += c[i];
+            let st = d.stars;
+            if (dcOn) {
+                const dec = applyDeconv(snap.data, w, h, this._deconv.d, dc), o = snap.data;
+                st = new Float32Array(d.stars);
+                const bg = this._deconv.d.bgc ?? [0, 0, 0], bgm = (bg[0] + bg[1] + bg[2]) / 3;
+                const k3 = 3 * (this._deconv.d.sigma ?? 0);       // au-dessus du bruit seulement
+                for (let i = 0; i < n; i++) {
+                    const j = 4 * i;
+                    const ls = (d.stars[j] + d.stars[j + 1] + d.stars[j + 2]) / 3;
+                    const lo = (o[j] + o[j + 1] + o[j + 2]) / 3 - bgm;
+                    const f = lo > k3 && ls > k3 ? Math.min(1, ls / lo) : 0;
+                    if (f > 0) for (let ch = 0; ch < 3; ch++) st[j + ch] += f * (dec[j + ch] - o[j + ch]);
+                }
+            }
+            d.T = starScreenLayer(sl, st, w, h, target, this._starMix.stretch, manual);
+            d.Tkey = key;
+            d.Tsnap = snap;
+        }
+        return d.T;
+    }
+
+    get _npuKey() { const o = this._npuOps; return `${+o.denoise}${+o.starless}${+o.gradient}${+o.lucky}${+(o.luckySharp > 0)}${+(o.luckyGen > 0)}|${o.starless ? `${o.coma ?? 0}${+o.clean}` : 0}`; }
+
+    _setNpu(ops) {
+        Object.assign(this._npuOps, ops);
+        this._npuOn = this._npuOps.denoise || this._npuOps.starless || this._npuOps.gradient || this._npuOps.lucky
+            || this._npuOps.luckySharp > 0 || this._npuOps.luckyGen > 0;
+        if (this._npuDn && this._npuDn.key !== this._npuKey) this._npuDn = null;   // autres opérations : à refaire
+        if (this._npuOn && this._npuCan(this._lastSnap)) this._runNpu(this._lastSnap);
+        else if (this._npuOn && this._stackWorker && this._initialized) this._updatePreview();   // snapshot avec mosaïque
+        this._scheduleRender();
+        this.dispatchEvent(new CustomEvent('npu'));
+    }
+
+    /** 'off' | 'unavailable' (pas de mosaïque : RGB, mono) | 'busy' | 'ready' | 'stale' | 'error'. */
+    get npuState() {
+        if (!this._npuOn) return 'off';
+        if (this.npuInfo?.error) return 'error';
+        if (this._lastSnap?.npuAsked && !this._npuCan(this._lastSnap)) return 'unavailable';
+        if (this._npuBusy) return 'busy';
+        return this._npuDn && this._npuDn.src === this._lastSnap && this._npuDn.key === this._npuKey ? 'ready' : 'stale';
+    }
+
+    async _runNpu(snap) {
+        if (this._npuBusy) return;            // repris à la fin de l'envoi en cours
+        this._npuBusy = true;
+        this.dispatchEvent(new CustomEvent('npu'));
+        try {
+            if (!snap.mosaic) await this._runNpuLucky(snap);
+            else {
+                const { width: w, height: h, mosaic, noise, bayer } = snap;
+                const sigma = noise?.length === 4 && noise.every((v) => v > 0)
+                    ? `&sigma=${noise.map((v) => v.toPrecision(6)).join(',')}` : '';
+                const t0 = performance.now();
+                const key = this._npuKey;
+                const be = this._npuBackend?.stack;
+                if (be) {
+                    // calcul dans le navigateur (stackdn_onnx.js), même contrat que la route
+                    const o = this._npuOps;
+                    const r = await be.process(mosaic, w, h, bayer, noise,
+                                               { denoise: o.denoise, starless: o.starless, clean: o.starless && o.clean,
+                                                 gradient: o.gradient, coma: o.starless ? o.coma ?? 0 : 0 });
+                    // corrections en RVBA (worker, nets_client.js) ou en mosaïque (StackDnOnnx direct)
+                    this._npuDn = { src: snap, key, corr: r.corr ?? mosaicCorrection(r.delta, w, h, bayer),
+                                    stars: r.corr ? r.starsRgba : r.stars ? mosaicCorrection(r.stars, w, h, bayer) : null };
+                    this.npuInfo = { ...r.info, totalMs: Math.round(performance.now() - t0) };
+                    if (this._lastSnap === snap) this._scheduleRender();
+                } else {
+                    const ops = `&denoise=${+this._npuOps.denoise}&starless=${+this._npuOps.starless}`
+                        + `&gradient=${+this._npuOps.gradient}`
+                        + (this._npuOps.starless && this._npuOps.coma > 0 ? `&coma=${this._npuOps.coma.toFixed(2)}` : '')
+                        + (this._npuOps.starless && this._npuOps.clean ? '&clean=1' : '');
+                    const r = await fetch(`/npu/stackdn?w=${w}&h=${h}&bayer=${bayer}${sigma}${ops}`, {
+                        method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: mosaic });
+                    if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
+                    const buf = await r.arrayBuffer();
+                    const delta = new Float32Array(buf, 0, w * h);
+                    const info = JSON.parse(r.headers.get('X-Stackdn-Info') ?? '{}');
+                    // couche d'étoiles (retrait des étoiles) : recomposition au rendu
+                    const stars = r.headers.get('X-Stackdn-Layers') === 'stars' && buf.byteLength >= 8 * w * h
+                        ? mosaicCorrection(new Float32Array(buf, 4 * w * h, w * h), w, h, bayer) : null;
+                    this._npuDn = { src: snap, key, corr: mosaicCorrection(delta, w, h, bayer), stars };
+                    this.npuInfo = { ...info, totalMs: Math.round(performance.now() - t0) };
+                    if (this._lastSnap === snap) this._scheduleRender();
+                }
+            }
+        } catch (e) {
+            this.npuInfo = { error: e.message };
+            console.warn('[Stacker] débruitage NPU :', e.message);
+        } finally {
+            this._npuBusy = false;
+            this.dispatchEvent(new CustomEvent('npu'));
+        }
+        // un aperçu plus récent est arrivé pendant l'envoi
+        const last = this._lastSnap;
+        if (this._npuOn && !this.npuInfo?.error && this._npuCan(last)
+            && (last !== snap || this._npuDn?.key !== this._npuKey)) this._runNpu(last);
+    }
+
+    /**
+     * Recadrage de l'aperçu, appliqué avant toute la chaîne (gradient,
+     * étoiles, débruitage, déconvolution, rendu, FITS) : mode 'off', 'auto'
+     * (plus grand rectangle bien couvert, suivi d'un aperçu à l'autre) ou
+     * 'manual' (rect en pixels de l'image entière). Événement 'crop'.
+     */
+    setCrop({ mode, rect } = {}) {
+        if (mode) this._cropMode = mode;
+        if (rect !== undefined) this._cropManual = rect;
+        if (this._fullSnap) {
+            this._setSnapFromFull(this._fullSnap);
+            this._scheduleRender();
+            if (this._npuOn && this._npuCan(this._lastSnap)) this._runNpu(this._lastSnap);
+        }
+        this.dispatchEvent(new CustomEvent('crop'));
+    }
+
+    /** { mode, rect (null = image entière), fullWidth, fullHeight } ou null sans aperçu. */
+    get cropInfo() {
+        const f = this._fullSnap;
+        return f ? { mode: this._cropMode, rect: this._lastSnap?.crop ?? null, fullWidth: f.width, fullHeight: f.height,
+                     reason: this._cropMode === 'auto' ? this._cropAuto?.reason ?? null : null } : null;
+    }
+
+    _cropRect(full) {
+        const { width: W, height: H } = full;
+        if (this._cropMode === 'manual') return clampRect(this._cropManual, W, H);
+        if (this._cropMode !== 'auto' || full.data.length !== 4 * W * H) return null;
+        // rectangle précédent gardé tant qu'il reste bien couvert et que le
+        // nouveau n'est pas nettement plus grand : la correction de la carte
+        // reste applicable d'un aperçu à l'autre (même taille, même cadre)
+        const auto = autoCropRect(full.data, W, H);
+        let r = auto.rect;
+        const a = this._cropAuto;
+        if (r && a?.r && a.W === W && a.H === H && rectStillCovered(full.data, W, H, a.r)
+            && r.w * r.h < 1.1 * a.r.w * a.r.h) r = a.r;
+        this._cropAuto = { W, H, r, reason: auto.reason };
+        return r;
+    }
+
+    _setSnapFromFull(full) {
+        this._fullSnap = full;
+        const r = this._cropRect(full);
+        const prev = this._lastSnap?.crop ?? null;
+        const same = prev === r || (prev && r && prev.x === r.x && prev.y === r.y && prev.w === r.w && prev.h === r.h);
+        if (!same) this._npuDn = null;          // autre cadre : correction de la carte à refaire
+        this._lastSnap = r ? cropSnap(full, r) : full;
+    }
+
+    // Lucky Stack : l'empilement RVB part en float32 h×w×3, la correction
+    // revient au même format (alpha 0 : rien à corriger)
+    async _runNpuLucky(snap) {
+        const { width: w, height: h, data } = snap, n = w * h;
+        const rgb = new Float32Array(3 * n);
+        for (let i = 0; i < n; i++) { rgb[3 * i] = data[4 * i]; rgb[3 * i + 1] = data[4 * i + 1]; rgb[3 * i + 2] = data[4 * i + 2]; }
+        const t0 = performance.now(), key = this._npuKey;
+        const be = this._npuBackend?.lucky;
+        if (be) {
+            // calcul dans le navigateur (lucky_onnx.js), même contrat que la route
+            const want = [['sharp', this._npuOps.luckySharp], ['gen', this._npuOps.luckyGen]].filter(([, a]) => a > 0).map(([k]) => k);
+            const res = await be.process(rgb, w, h, want);
+            const rgba = (d) => {
+                const o = new Float32Array(4 * n);
+                for (let i = 0; i < n; i++) { o[4 * i] = d[3 * i]; o[4 * i + 1] = d[3 * i + 1]; o[4 * i + 2] = d[3 * i + 2]; }
+                return o;
+            };
+            const luckyLayers = {};
+            for (const [k, d] of Object.entries(res.layers)) luckyLayers[k] = rgba(d);
+            this._npuDn = { src: snap, key, corr: new Float32Array(4 * n), stars: null, luckyDn: rgba(res.delta), luckyLayers };
+            this._luckyCompose(this._npuDn);
+            this.npuInfo = { lucky: res.info, totalMs: Math.round(performance.now() - t0) };
+            if (this._lastSnap === snap) this._scheduleRender();
+            return;
+        }
+        const r = await fetch(`/npu/luckydn?w=${w}&h=${h}&sharp=${+(this._npuOps.luckySharp > 0)}`
+            + `&gen=${+(this._npuOps.luckyGen > 0)}`, {
+            method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: rgb });
+        if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
+        const buf = await r.arrayBuffer();
+        const rgba = (off) => {
+            const d = new Float32Array(buf, off, 3 * n), o = new Float32Array(4 * n);
+            for (let i = 0; i < n; i++) { o[4 * i] = d[3 * i]; o[4 * i + 1] = d[3 * i + 1]; o[4 * i + 2] = d[3 * i + 2]; }
+            return o;
+        };
+        // couches de netteté à la suite du débruitage, dans l'ordre de l'en-tête
+        const names = (r.headers.get('X-Luckydn-Layers') ?? '').split(',').filter(Boolean), luckyLayers = {};
+        names.forEach((k, j) => { if (buf.byteLength >= 12 * n * (j + 2)) luckyLayers[k] = rgba(12 * n * (j + 1)); });
+        this._npuDn = { src: snap, key, corr: new Float32Array(4 * n), stars: null, luckyDn: rgba(0), luckyLayers };
+        this._luckyCompose(this._npuDn);
+        this.npuInfo = { lucky: JSON.parse(r.headers.get('X-Luckydn-Info') ?? '{}'), totalMs: Math.round(performance.now() - t0) };
+        if (this._lastSnap === snap) this._scheduleRender();
     }
 
     /** Affichage de la déconvolution : { enabled, antiRing, noiseK, starFrac } (sans recalcul). */
@@ -955,10 +1451,13 @@ export class StreamingStacker extends EventTarget {
                 if (!data) return;
                 if (data.type === 'stack-snapshot-complete') {
                     this._stackWorker.removeEventListener('message', handler);
+                    const r = this._lastSnap?.crop;
+                    const full = data.float32Buffer ? new Float32Array(data.float32Buffer) : null;
+                    const crop = full && r && r.x + r.w <= data.width && r.y + r.h <= data.height;
                     resolve({
-                        float32Data:  data.float32Buffer ? new Float32Array(data.float32Buffer) : null,
-                        width:        data.width,
-                        height:       data.height,
+                        float32Data:  crop ? cropPlane(full, data.width, r, 4) : full,
+                        width:        crop ? r.w : data.width,
+                        height:       crop ? r.h : data.height,
                         stackedCount: this._stackedCount,
                         totalExpMs:   this._totalExpMs,
                         gainMean:     this._stackedCount > 0 ? this._gainSum / this._stackedCount : 0,
@@ -979,7 +1478,15 @@ export class StreamingStacker extends EventTarget {
     // -------------------------------------------------------------------------
 
     _onFrame(pixels, meta) {
-        if (this._paused || this._stopped) return;
+        if (this._stopped) return;
+        if (this._paused) {
+            // source fichier : garder l'image, la source attend (setProcessing)
+            if (this._fileSource && !this._held) {
+                this._held = [pixels, meta];
+                this._receiver.setProcessing(true);
+            }
+            return;
+        }
         this._receiver.setProcessing(true);
         // gardée : finish() attend l'image en cours avant la relecture finale
         this._inflight = this._processFrame(pixels, meta)
@@ -1242,6 +1749,8 @@ export class StreamingStacker extends EventTarget {
     }
 
     get lastStarReport() { return this._lastStarReport ?? null; }
+    /** Dernière image affichée { data: RGBA float, width, height } (carte de forme des étoiles). */
+    get lastSnapshot() { return this._lastSnap ?? null; }
 
     /** Réglages du mode étoiles modifiables en cours d'empilement (tri qualité). */
     setStarOptions(o) {
@@ -1516,17 +2025,58 @@ export class StreamingStacker extends EventTarget {
                 }
             };
             wk.addEventListener('message', handler);
-            wk.postMessage({ type: 'get-stack-snapshot' });
+            wk.postMessage({ type: 'get-stack-snapshot', mosaic: this._npuOn });
         });
         if (!snap?.float32Buffer) return;
-        this._lastSnap = { data: new Float32Array(snap.float32Buffer), width: snap.width, height: snap.height };
+        this._setSnapFromFull({ data: new Float32Array(snap.float32Buffer), width: snap.width, height: snap.height,
+                                npuAsked: this._npuOn,
+                                ...(snap.mosaicBuffer ? { mosaic: new Float32Array(snap.mosaicBuffer), noise: snap.noise,
+                                                          bayer: snap.bayer } : {}) });
         this._render();
+        if (this._npuOn && this._npuCan(this._lastSnap)) this._runNpu(this._lastSnap);
+    }
+
+    /**
+     * Affiche une image hors empilement (direct avant lancement, page Live
+     * Stack) avec les réglages d'affichage de ce stacker, non démarré :
+     * img = { data: float32 RGBA noir retiré, unités 0–1 sur 16 bits, width, height }.
+     */
+    showFrame(img, lock = false) {
+        // lock : pose ou gain changés depuis le dernier réglage d'affichage ;
+        // l'étirement du dernier rendu est gardé tel quel (unités absolues),
+        // sinon il compenserait le changement et l'image ne bougerait pas.
+        this._fixed = lock ? { auto: this.lastAutoStretch, manual: this._lastManual } : null;
+        this._fullSnap = null;
+        this._lastSnap = img;
+        this._blackLevel = 0;
+        this._render();
+    }
+
+    /**
+     * Direct WebGPU : paramètres de l'étirement manuel calculés sur un
+     * échantillon (même format que showFrame, tous ses pixels comptent), à
+     * appliquer pixel par pixel par le GPU. null quand un réglage demande le
+     * rendu complet (étirement auto, fond neutre, contraste, saturation…).
+     */
+    liveStretchParams(sample, lock = false) {
+        if (this._stretchMode !== 'manual' || this._bgNeutral || this._contrast > 0 || this._removeGreen
+            || this._localContrast > 0 || this._saturation !== 1 || this._objSat?.amount > 0
+            || this._postActive || this._fx?.hdr > 0) return null;
+        if (lock && this._liveP) return this._liveP;
+        if (!sample) return null;
+        const { data, width: w, height: h } = sample;
+        const awb = this._awbEnabled ? computeAWBGains(data, w, h, 0, 1) : null;
+        return this._liveP = manualStretchParams(data, w * h, this._stretchLow, this._stretchHigh, this._stretchBeta,
+                                   awb, this._contrast, this._gamma, this._discWhite, 0, 1);
     }
 
     // Re-rendu du dernier snapshot quand un réglage d'affichage change (même
     // stack terminé) ; les mouvements de curseur rapprochés sont regroupés.
     // setTimeout plutôt que requestAnimationFrame, suspendu onglet masqué.
     _scheduleRender() {
+        // réglage d'affichage changé : le direct recale son étirement
+        this._fixed = null;
+        this.dispatchEvent(new CustomEvent('settings'));
         if (!this._lastSnap || this._renderPending) return;
         this._renderPending = true;
         setTimeout(() => { this._renderPending = false; this._render(); }, 0);
@@ -1539,26 +2089,38 @@ export class StreamingStacker extends EventTarget {
         const awbGains = this._awbEnabled ? computeAWBGains(snap.data, w, h, this._blackLevel) : null;
         const post = this._postActive;
         const dc = this._deconvOpts;
-        const base = dc?.enabled && this._deconv?.src === snap
+        // image sans étoiles : la déconvolution passe sur la couche d'étoiles (_starLayer),
+        // pas sur l'image entière (étoiles nettes moins une couche molle = cœur et creux)
+        const starless = this._starlessShown;
+        let base = dc?.enabled && this._deconv?.src === snap && !starless
             ? applyDeconv(snap.data, w, h, this._deconv.d, dc) : snap.data;
+        if (this._npuApplied) {
+            const c = this._npuApplied.corr, b = new Float32Array(base);
+            for (let i = 0; i < b.length; i++) b[i] += c[i];      // alpha : correction nulle
+            base = b;
+        }
         const sharpened = post ? applyWavelets(base, w, h, this._wavelets, this._waveletDenoise)
                                : base;
+        const T = this._starLayer;
+        const stars = T ? { T, amount: this._starMix.amount } : null;
         if (this._stretchMode === 'auto') {
-            const fx = this._fx;
+            const fx = this._fxEff;
             if (fxHeavy(fx)) { this._queueFxRender({ data: sharpened, w, h, snap, post }); return; }
             const t0 = performance.now();
             this.lastAutoStretch = autoStretchToCanvas(sharpened, w, h, this._canvas, this._autoState, snap, {
                 target: this._stretchTarget, localContrast: this._localContrast,
                 removeGreen: this._removeGreen, count: Math.max(1, this._stackedCount),
                 clahe: post ? this._clahe : 0, saturation: this._saturation, objSat: this._objSat, fx,
+                params: this._fixed?.auto ?? null, stars,
             });
             this.lastFx = fx.hdr > 0 || fx.converge > 0 || fx.chroma > 0
                 ? { backend: 'cpu', ms: performance.now() - t0 } : null;
         } else {
-            stretchToCanvas(sharpened, w, h, this._canvas, this._stretchLow, this._stretchHigh,
+            this._lastManual = stretchToCanvas(sharpened, w, h, this._canvas, this._stretchLow, this._stretchHigh,
                             this._stretchBeta, awbGains, this._contrast, post ? this._clahe : 0,
                             this._saturation, this._bgNeutral, this._removeGreen, this._localContrast,
-                            this._gamma, this._discWhite, this._blackLevel, this._objSat);
+                            this._gamma, this._discWhite, this._blackLevel, this._objSat,
+                            this._fixed?.manual ?? null, stars, this._fx?.hdr ?? 0) ?? this._lastManual;
         }
         this.dispatchEvent(new CustomEvent('preview'));
     }
@@ -1584,10 +2146,10 @@ export class StreamingStacker extends EventTarget {
     }
 
     async _fxRender({ data, w, h, snap, post }) {
-        const fx = this._fx;
+        const fx = this._fxEff;
         const rgba = data instanceof Float32Array ? data : new Float32Array(data);
-        const p = autoStretchParams(rgba, w, h, this._autoState, snap, this._stretchTarget,
-                                    { count: Math.max(1, this._stackedCount) });
+        const p = this._fixed?.auto ?? autoStretchParams(rgba, w, h, this._autoState, snap, this._stretchTarget,
+                                                         { count: Math.max(1, this._stackedCount) });
         if (!p) return;
         const I = stretchLum(rgba, w, h, p), t0 = performance.now();
         let r;
@@ -1603,9 +2165,11 @@ export class StreamingStacker extends EventTarget {
         }
         // réglages changés pendant le calcul (mode manuel, finition lourde
         // coupée) : un rendu synchrone a déjà remplacé celui-ci
-        if (!this._canvas || this._stretchMode !== 'auto' || !fxHeavy(this._fx)) return;
+        if (!this._canvas || this._stretchMode !== 'auto' || !fxHeavy(this._fxEff)) return;
+        const T = this._starLayer;
         const common = { removeGreen: this._removeGreen, clahe: post ? this._clahe : 0,
-                         saturation: this._saturation, objSat: this._objSat };
+                         saturation: this._saturation, objSat: this._objSat,
+                         stars: T ? { T, amount: this._starMix.amount } : null };
         if (r) {
             const idata = new ImageData(w, h);
             composeRender(rgba, w, h, p, r.Ig, r.fI, idata.data, {

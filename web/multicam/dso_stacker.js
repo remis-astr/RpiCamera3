@@ -60,6 +60,8 @@ export const DSO_DEFAULTS = {
     align:         true,          // false : pas de recalage (monture guidée), le reste inchangé
     minStars:      8,             // étoiles appariées minimum
     minInlierFrac: 0.15,          // et au moins cette part des étoiles détectées (faux appariements)
+    scaleTol:      0.3,           // écart d'échelle toléré à la référence : séances d'autres nuits avec
+                                  // une autre optique (M51 IMX290 : 06/09 à ×0,854 du 01/09)
     rowBanding:    true,          // retire le décalage propre à chaque ligne (bruit de ligne du capteur)
     greenBalance:  true,          // égalise localement les deux verts Bayer (déséquilibre Gr/Gb)
     greenRel:      0.08,          // écart toléré pour l'égalisation : 8 % du niveau + 4 σ
@@ -76,7 +78,7 @@ export const DSO_DEFAULTS = {
     refCandidates: 5,             // la meilleure des N premières devient la référence
     maxHfrRatio:   0,             // rejet si HFR > (1 + valeur) × meilleur niveau vu (0 = jamais)
     maxElong:      0,             // rejet si allongement médian (starShape) > valeur (0 = jamais)
-    lineReject:    true,          // rejet des images à lignes parasites (lecture corrompue)
+    lineReject:    true,          // lignes parasites (lecture corrompue) réparées, rejet si cela ne suffit pas
 };
 
 const INV16 = 1 / 65535;
@@ -505,6 +507,62 @@ function rowBandingCPU(raw, w, h, hist = null) {
     return { fixed: out, maxOff };
 }
 
+/**
+ * Lignes parasites (lecture corrompue, IMX290 du Pi : grappes de 3 à 5 lignes
+ * criblées de pixels très clairs, jusqu'à une centaine de lignes par image) :
+ * écart de chaque pixel à la moyenne des lignes de même couleur à ±step ;
+ * une ligne est parasite si la part de ses pixels à plus de 3 σ au-dessus
+ * dépasse nettement celle des autres lignes (médiane + max(5 MAD, 2 %)),
+ * ainsi que les lignes voisines de la grappe un peu moins touchées.
+ * Elle est remplacée par l'interpolation des lignes saines de même couleur
+ * les plus proches. Sans cela les pointillés passent pour des centaines
+ * d'étoiles alignées et l'image entière est perdue. Au-delà d'un tiers de
+ * lignes touchées : rien n'est réparé (le rejet décide).
+ */
+function repairLinesCPU(raw, w, h, step) {
+    if (h < 6 * step) return { fixed: raw, rows: 0 };
+    const d = (x, y) => raw[y * w + x] - 0.5 * (raw[(y - step) * w + x] + raw[(y + step) * w + x]);
+    const sample = [];
+    for (let i = 0; i < 20000; i++) {
+        const x = (i * 7919) % w, y = step + (i * 104729) % (h - 2 * step);
+        sample.push(Math.abs(d(x, y)));
+    }
+    const lim = 3 * 1.4826 * (median(sample) || 1);
+    const frac = new Float32Array(h);
+    for (let y = step; y < h - step; y++) {
+        let n = 0;
+        for (let x = 0; x < w; x++) if (d(x, y) > lim) n++;
+        frac[y] = n / w;
+    }
+    const inner = Array.from(frac.subarray(step, h - step));
+    const m = median(inner), mad = 1.4826 * median(inner.map((v) => Math.abs(v - m)));
+    const bad = new Uint8Array(h);
+    let rows = 0;
+    for (let y = step; y < h - step; y++) if (frac[y] > m + Math.max(5 * mad, 0.02)) bad[y] = 1;
+    // bords des grappes, moins touchés : lignes voisines nettement au-dessus du lot
+    const edge = m + Math.max(2 * mad, 0.005);
+    for (let grow = true; grow;) {
+        grow = false;
+        for (let y = step; y < h - step; y++)
+            if (!bad[y] && frac[y] > edge && (bad[y - 1] || bad[y + 1])) { bad[y] = 1; grow = true; }
+    }
+    for (let y = 0; y < h; y++) rows += bad[y];
+    if (!rows || rows > h / 3) return { fixed: raw, rows: 0 };
+    const out = new Uint16Array(raw);
+    for (let y = 0; y < h; y++) {
+        if (!bad[y]) continue;
+        let a = y - step, b = y + step;
+        while (a >= 0 && bad[a]) a -= step;
+        while (b < h && bad[b]) b += step;
+        if (a < 0 && b >= h) continue;
+        const ra = a >= 0 ? a : b, rb = b < h ? b : a;
+        const t = ra === rb ? 0 : (y - ra) / (rb - ra);
+        for (let x = 0; x < w; x++)
+            out[y * w + x] = Math.round((1 - t) * raw[ra * w + x] + t * raw[rb * w + x]);
+    }
+    return { fixed: out, rows };
+}
+
 function greenEqCPU(raw, w, h, cmap, thr, rel, black) {
     const out = new Uint16Array(raw.length);
     const at = (x, y) => {
@@ -607,6 +665,91 @@ const MHC = {
 };
 
 /**
+ * Bruit d'une pose pour les 4 cases de la cellule Bayer (y, x) = 00, 01, 10,
+ * 11, en unités 0–1 : MAD de l'écart de chaque pixel à la moyenne de ses 4
+ * voisins de même couleur (÷ √1,25), insensible au fond et aux étoiles (même
+ * estimateur que minicam/stackdn.py noise_sigma). Échantillonné une ligne
+ * sur deux du plan.
+ */
+function bayerCellNoise(raw, w, h) {
+    const out = [];
+    for (const [oy, ox] of [[0, 0], [0, 1], [1, 0], [1, 1]]) {
+        const v = [];
+        for (let y = oy + 2; y < h - 2; y += 4) {
+            const r = y * w;
+            for (let x = ox + 2; x < w - 2; x += 2) {
+                const p = r + x;
+                v.push(raw[p] - (raw[p - 2] + raw[p + 2] + raw[p - 2 * w] + raw[p + 2 * w]) / 4);
+            }
+        }
+        const a = Float32Array.from(v).sort(), med = a[a.length >> 1];
+        for (let i = 0; i < a.length; i++) a[i] = Math.abs(a[i] - med);
+        a.sort();
+        out.push(1.4826 * a[a.length >> 1] / Math.sqrt(1.25) / 65535);
+    }
+    return out;
+}
+
+/**
+ * Interpolation Malvar-He-Cutler d'une mosaïque m (w×h) : valeur du canal c
+ * au pixel p = y·w + x de couleur native nat ; inner = à 2 px ou plus du
+ * bord. Linéaire en m : sert aussi à passer une correction faite sur la
+ * mosaïque (débruitage) en RVB (mosaicCorrection).
+ */
+function mhcInterp(m, w, h, cmap) {
+    const at = (x, y) => {
+        // miroir de pas pair aux bords : même couleur Bayer
+        if (x < 0) x = -x; else if (x >= w) x = 2 * (w - 1) - x;
+        if (y < 0) y = -y; else if (y >= h) y = 2 * (h - 1) - y;
+        return m[y * w + x];
+    };
+    const conv = (k, x, y) => { let s = 0; for (const [dx, dy, v] of k) s += v * at(x + dx, y + dy); return s / 8; };
+    // Mêmes noyaux MHC déroulés, en indices directs : à 2 px ou plus du bord
+    // aucun miroir n'est nécessaire. conv() générique (une closure et un test
+    // de bord par échantillon) prenait ~15 s par aperçu en 4056×2160 et
+    // espaçait les aperçus du Live Stack de plus de 30 s.
+    const w2 = 2 * w;
+    const gI = (p) => (4 * m[p] + 2 * (m[p - 1] + m[p + 1] + m[p - w] + m[p + w])
+                       - (m[p - 2] + m[p + 2] + m[p - w2] + m[p + w2])) / 8;
+    const rowI = (p) => (5 * m[p] + 4 * (m[p - 1] + m[p + 1]) - (m[p - 2] + m[p + 2])
+                         - (m[p + w + 1] + m[p + w - 1] + m[p - w + 1] + m[p - w - 1])
+                         + 0.5 * (m[p + w2] + m[p - w2])) / 8;
+    const colI = (p) => (5 * m[p] + 4 * (m[p + w] + m[p - w]) - (m[p + w2] + m[p - w2])
+                         - (m[p + w + 1] + m[p + w - 1] + m[p - w + 1] + m[p - w - 1])
+                         + 0.5 * (m[p + 2] + m[p - 2])) / 8;
+    const diagI = (p) => (6 * m[p] + 2 * (m[p + w + 1] + m[p + w - 1] + m[p - w + 1] + m[p - w - 1])
+                          - 1.5 * (m[p + 2] + m[p - 2] + m[p + w2] + m[p - w2])) / 8;
+    return (p, x, y, c, nat, inner) => {
+        if (c === nat) return m[p];
+        if (c === 1) return inner ? gI(p) : conv(MHC.g, x, y);            // G en R/B
+        if (nat === 1) {
+            const row = colorAt(cmap, x + 1, y) === c;
+            return inner ? (row ? rowI(p) : colI(p)) : conv(row ? MHC.row : MHC.col, x, y);
+        }
+        return inner ? diagI(p) : conv(MHC.diag, x, y);                     // R en B, B en R
+    };
+}
+
+/**
+ * Correction RVB (RGBA float32, alpha 0) d'une correction delta faite sur la
+ * mosaïque empilée (snapshot({ mosaic: true }).mosaic) : à ajouter à
+ * snapshot().data. Canal natif : delta ; autres : interpolation MHC de delta
+ * (le rendu est linéaire en la mosaïque là où le drizzle ne couvre pas).
+ */
+export function mosaicCorrection(delta, w, h, bayer) {
+    const cmap = bayerCode(bayer), interp = mhcInterp(delta, w, h, cmap);
+    const out = new Float32Array(w * h * 4);
+    for (let y = 0; y < h; y++) {
+        const innerY = y >= 2 && y < h - 2;
+        for (let x = 0; x < w; x++) {
+            const p = y * w + x, nat = colorAt(cmap, x, y), inner = innerY && x >= 2 && x < w - 2;
+            for (let c = 0; c < 3; c++) out[4 * p + c] = interp(p, x, y, c, nat, inner);
+        }
+    }
+    return out;
+}
+
+/**
  * Image RGBA finale depuis les accumulateurs du drizzle (somme pondérée et
  * poids par canal). Un canal bien couvert en un pixel garde la valeur du
  * drizzle ; un canal peu ou pas couvert (sans dithering, chaque pixel de
@@ -615,7 +758,7 @@ const MHC = {
  * couleurs, pas de grille comme avec un simple flou des voisins — et les
  * deux sont mélangés selon la couverture réelle : w·drizzle + w0·MHC.
  */
-function demosaicBlend(acc, w, h, cmap, wTyp) {
+function demosaicBlend(acc, w, h, cmap, wTyp, wCov = wTyp) {
     const n = w * h;
     // mosaïque : valeur du canal natif (couleur Bayer) de chaque pixel
     const mos = new Float32Array(n);
@@ -632,28 +775,7 @@ function demosaicBlend(acc, w, h, cmap, wTyp) {
         }
         mos[p] = b > 0 ? a / b : 0;
     }
-    const at = (x, y) => {
-        // miroir de pas pair aux bords : même couleur Bayer
-        if (x < 0) x = -x; else if (x >= w) x = 2 * (w - 1) - x;
-        if (y < 0) y = -y; else if (y >= h) y = 2 * (h - 1) - y;
-        return mos[y * w + x];
-    };
-    const conv = (k, x, y) => { let s = 0; for (const [dx, dy, v] of k) s += v * at(x + dx, y + dy); return s / 8; };
-    // Mêmes noyaux MHC déroulés, en indices directs : à 2 px ou plus du bord
-    // aucun miroir n'est nécessaire. conv() générique (une closure et un test
-    // de bord par échantillon) prenait ~15 s par aperçu en 4056×2160 et
-    // espaçait les aperçus du Live Stack de plus de 30 s.
-    const m = mos, w2 = 2 * w;
-    const gI = (p) => (4 * m[p] + 2 * (m[p - 1] + m[p + 1] + m[p - w] + m[p + w])
-                       - (m[p - 2] + m[p + 2] + m[p - w2] + m[p + w2])) / 8;
-    const rowI = (p) => (5 * m[p] + 4 * (m[p - 1] + m[p + 1]) - (m[p - 2] + m[p + 2])
-                         - (m[p + w + 1] + m[p + w - 1] + m[p - w + 1] + m[p - w - 1])
-                         + 0.5 * (m[p + w2] + m[p - w2])) / 8;
-    const colI = (p) => (5 * m[p] + 4 * (m[p + w] + m[p - w]) - (m[p + w2] + m[p - w2])
-                         - (m[p + w + 1] + m[p + w - 1] + m[p - w + 1] + m[p - w - 1])
-                         + 0.5 * (m[p + 2] + m[p - 2])) / 8;
-    const diagI = (p) => (6 * m[p] + 2 * (m[p + w + 1] + m[p + w - 1] + m[p - w + 1] + m[p - w - 1])
-                          - 1.5 * (m[p + 2] + m[p - 2] + m[p + w2] + m[p - w2])) / 8;
+    const interp = mhcInterp(mos, w, h, cmap);
     const w0 = wTyp.map((v) => 0.05 * v);
     const out = new Float32Array(n * 4);
     for (let y = 0; y < h; y++) {
@@ -663,24 +785,20 @@ function demosaicBlend(acc, w, h, cmap, wTyp) {
             const inner = innerY && x >= 2 && x < w - 2;
             for (let c = 0; c < 3; c++) {
                 const wc = acc[6 * p + 3 + c];
-                let f;
-                if (c === nat) f = mos[p];
-                else if (c === 1) f = inner ? gI(p) : conv(MHC.g, x, y);  // G en R/B
-                else if (nat === 1) {
-                    const row = colorAt(cmap, x + 1, y) === c;
-                    f = inner ? (row ? rowI(p) : colI(p)) : conv(row ? MHC.row : MHC.col, x, y);
-                } else f = inner ? diagI(p) : conv(MHC.diag, x, y);      // R en B, B en R
+                const f = interp(p, x, y, c, nat, inner);
                 out[4 * p + c] = wc > 0 ? (acc[6 * p + c] + w0[c] * f) / (wc + w0[c]) : f;
             }
             // couverture = canal le mieux couvert : sans dérive entre les
             // images, le vert n'est déposé qu'aux sites G (le poids du seul
             // vert laissait les sites R et B à 0, peints en noir — damier —
-            // par l'étirement auto, qui traite alpha 0 comme jamais couvert)
-            out[4 * p + 3] = Math.min(1, Math.max(acc[6 * p + 3] / wTyp[0], acc[6 * p + 4] / wTyp[1],
-                                                  acc[6 * p + 5] / wTyp[2]));
+            // par l'étirement auto, qui traite alpha 0 comme jamais couvert) ;
+            // rapportée aux pixels les mieux couverts : 0,5 = moitié des images
+            // (recadrage automatique, stack_crop.js)
+            out[4 * p + 3] = Math.min(1, Math.max(acc[6 * p + 3] / wCov[0], acc[6 * p + 4] / wCov[1],
+                                                  acc[6 * p + 5] / wCov[2]));
         }
     }
-    return out;
+    return { out, mos };
 }
 
 /**
@@ -776,6 +894,9 @@ export class DsoStacker {
         this.prior = null;
         this.count = 0;
         this.sigmaRaw = null;     // bruit d'un pixel brut (ADU) pour les pixels chauds
+        this.noise1 = null;       // bruit de la référence par case de la cellule Bayer (0–1), débruiteur NPU
+        this.noiseW = 0;          // Σ poids et Σ (poids · bruit relatif)² des images empilées :
+        this.noiseW2F2 = 0;       // bruit de l'empilement = noise1 · √(Σ w²f²) / Σ w
         this.rowHist = [];        // par plan : décalages de ligne cumulés (part fixe due à la scène)
         this.candidates = [];     // premières images, pour choisir la référence
         this.hfrSeen = [];        // HFR des images mesurées (tri qualité)
@@ -920,10 +1041,14 @@ export class DsoStacker {
         const isBayer = this.layout === 'bayer';
 
         // 0. bruit de ligne, plan par plan (CPU, avant envoi au GPU)
-        let banding = 0;
+        let banding = 0, lines = 0;
         const planes = [];
         for (let k = 0; k < np; k++) {
             let pl = data.subarray(k * n, (k + 1) * n);
+            if (o.lineReject) {
+                const r = repairLinesCPU(pl, w, h, isBayer ? 2 : 1);
+                pl = r.fixed; lines = Math.max(lines, r.rows);
+            }
             if (o.rowBanding) {
                 this.rowHist[k] ??= { sum: new Float64Array(2 * h), cnt: new Uint32Array(2 * h) };
                 const r = rowBandingCPU(pl, w, h, this.rowHist[k]);
@@ -1000,7 +1125,7 @@ export class DsoStacker {
         const lineFrac = lineFraction(stars);
         const shape = starShape(planes, w, h, stars);
         const hfr = shape.hfr, elong = shape.elong;
-        const report = { stars: stars.length, fwhm, hfr, elong, lineFrac, background: bg, timing };
+        const report = { stars: stars.length, fwhm, hfr, elong, lineFrac, lines, background: bg, timing };
         // 4. tri qualité : lignes parasites, puis forme des étoiles
         if (o.lineReject && lineFrac > 0.3)
             return { ...report, accepted: false, reason: `image corrompue (lignes parasites)` };
@@ -1017,6 +1142,7 @@ export class DsoStacker {
             if (o.align && stars.length < o.minStars)
                 return { ...report, accepted: false, reason: `${stars.length} étoiles (réf.)` };
             this.ref = { stars, bg, sigma, fwhm, hfr, grid: normGrid(det.background) };
+            this.noise1 = isBayer ? bayerCellNoise(planes[0], w, h) : null;
             M = [1, 0, 0, 0, 1, 0];
             Object.assign(report, { inliers: stars.length, rms: 0, dx: 0, dy: 0, rotationDeg: 0, method: 'référence' });
         } else if (!o.align) {
@@ -1025,7 +1151,7 @@ export class DsoStacker {
         } else {
             const minInliers = Math.max(o.minStars,
                 Math.ceil(o.minInlierFrac * Math.min(stars.length, this.ref.stars.length)));
-            const m = matchStars(this.ref.stars, stars, { model: o.model, minInliers }, this.prior);
+            const m = matchStars(this.ref.stars, stars, { model: o.model, minInliers, maxScaleDev: o.scaleTol }, this.prior);
             timing.match = performance.now() - t; t = performance.now();
             if (!m.ok || m.inliers < minInliers)
                 return { ...report, accepted: false, reason: `alignement impossible (${m.inliers}/${stars.length} étoiles)` };
@@ -1096,6 +1222,11 @@ export class DsoStacker {
         }
         timing.drizzle = performance.now() - t;
         this.count++;
+        // bruit de cette image dans la photométrie de la référence, relatif à
+        // celui de la référence (pose, gain, transparence : k et σ)
+        const f = k * sigma / this.ref.sigma;
+        this.noiseW += weight;
+        this.noiseW2F2 += (weight * f) ** 2;
         Object.assign(report, { accepted: true, scale: k, weight, hotPixels, clipped, greenFixed, banding });
 
         // 7. choix de la référence parmi les premières images
@@ -1121,6 +1252,7 @@ export class DsoStacker {
                     + `contre ${cands[0].size.toFixed(2)} px) — réempilement`);
         this._clearAccumulators();
         this.ref = null; this.prior = null; this.count = 0;
+        this.noise1 = null; this.noiseW = 0; this.noiseW2F2 = 0;
         for (const i of [best, ...cands.keys()].filter((v, j, a) => a.indexOf(v) === j))
             await this.addFrame(cands[i].raw, { black: cands[i].black, _replay: true });
         report.reference = best;
@@ -1130,8 +1262,13 @@ export class DsoStacker {
      * Stack courant (RGBA float32, unités 0–1 du capteur noir soustrait,
      * photométrie de la référence) ; canal sans échantillon comblé par ses
      * voisins ; alpha = couverture relative (0 = jamais couvert).
+     * mosaic : joint aussi la mosaïque empilée (Bayer, w×h, valeur du canal
+     * natif de chaque pixel : entrée du débruiteur NPU) et noise, bruit de
+     * l'empilement par case de la cellule (bruit de la référence,
+     * bayerCellNoise, combiné selon les poids et le bruit relatif de chaque
+     * image : reste juste quand la pose ou le gain changent en cours de route).
      */
-    async snapshot() {
+    async snapshot({ mosaic = false } = {}) {
         const n = this.w * this.h, { w, h } = this;
         let acc;
         if (this.gpu) {
@@ -1149,15 +1286,23 @@ export class DsoStacker {
         } else {
             acc = this.acc;
         }
-        // poids typique par canal (médiane des pixels couverts)
-        const wTyp = [0, 1, 2].map((c) => {
+        // poids typique par canal (médiane des pixels couverts) et poids des
+        // pixels les mieux couverts (98e centile) : référence de la couverture
+        const wTyp = [], wCov = [];
+        for (let c = 0; c < 3; c++) {
             const v = [];
             for (let i = 0; i < n; i += 97) if (acc[6 * i + 3 + c] > 0) v.push(acc[6 * i + 3 + c]);
-            return median(v) || 1;
-        });
-        const out = this.layout === 'bayer' ? demosaicBlend(acc, w, h, this.cmap, wTyp)
-                                            : planesBlend(acc, w, h, this.layout === 'mono');
-        return { data: out, width: w, height: h, count: this.count };
+            v.sort((a, b) => a - b);
+            wTyp.push(median(v) || 1);
+            wCov.push(v.length ? v[Math.floor(0.98 * (v.length - 1))] : 1);
+        }
+        if (this.layout === 'bayer') {
+            const { out, mos } = demosaicBlend(acc, w, h, this.cmap, wTyp, wCov);
+            const fac = this.noiseW > 0 ? Math.sqrt(this.noiseW2F2) / this.noiseW : 0;
+            return { data: out, width: w, height: h, count: this.count, bayer: this.bayer,
+                     ...(mosaic ? { mosaic: mos, noise: this.noise1 && fac > 0 ? this.noise1.map((v) => v * fac) : null } : {}) };
+        }
+        return { data: planesBlend(acc, w, h, this.layout === 'mono'), width: w, height: h, count: this.count };
     }
 
     destroy() {

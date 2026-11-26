@@ -61,33 +61,19 @@ _GPU_BADGE = (
     'r.gpu?(document.getElementById("gpu-reason")||{}).textContent||"WebGPU refusé par la page":r.why);})'
     '.observe(w,{attributes:true,attributeFilter:["class"]});});</script>')
 
-# Gain effectif du Pi (HCG au-delà du seuil, jusqu'à ~×374) : bornes des
-# champs de gain de Multicam (codées à 64) relevées, seuil HCG dans l'aide,
-# pastille « HCG » près du gain quand la valeur saisie ou reçue le dépasse.
-_HCG_GAIN = (
-    '<style>.rc3-hcg{background:#d9a321;color:#000;border-radius:3px;padding:0 4px;'
-    'margin-left:4px;font-size:11px}</style><script>'
-    'addEventListener("DOMContentLoaded",async()=>{'
-    'const s=await fetch("/api/control/status").then(r=>r.json()).catch(()=>null);'
-    'if(!s||!s.gain_max)return;const max=Math.floor(s.gain_max),thr=s.hcg_threshold;'
-    '["gain-input","seq-gain","tl-ag-max","cam-gain"].forEach(id=>{const e=document.getElementById(id);if(e)e.max=max;});'
-    'document.querySelectorAll(".hint").forEach(h=>{if(/1\\s*–\\s*64/.test(h.textContent))'
-    'h.textContent=h.textContent.replace("64",max)+(thr?" · HCG ≥ "+thr:"");});'
-    'if(!thr)return;'
-    '["gain-input","seq-gain","cam-gain"].forEach(id=>{const e=document.getElementById(id);if(!e)return;'
-    'const t=document.createElement("span");t.className="rc3-hcg";t.textContent="HCG";'
-    't.title="Gain de conversion haut (bruit de lecture ~3× plus faible) au-delà de ×"+thr;'
-    'const l=document.querySelector(\'label[for="\'+id+\'"]\')||e;l.appendChild(t);'
-    'const upd=()=>{t.style.display=parseFloat(e.value)>=thr?"":"none";};'
-    'e.addEventListener("input",upd);setInterval(upd,1000);upd();});});</script>')
+# Gain effectif, plafond des champs et pastille LCG/HCG : gain_badge.js des
+# pages Multicam, alimenté par /api/gain_info (backend/multicam/control.py).
 # Interrupteur ClearHDR du Pi près du gain (mode distant) : la caméra est
 # rouverte côté Pi, puis la page se recharge (bornes de gain, flux 16 bits).
 _HDR_TOGGLE = (
+    # pastille LCG/HCG de gain_badge.js : à sa taille, sous le champ (la
+    # ligne est une grille libellé | champ, elle s'y étirait)
+    '<style>.field>span[title^="Gain de conversion"]{grid-column:2;justify-self:start}</style>'
     '<script>addEventListener("DOMContentLoaded",async()=>{'
     'const s=await fetch("/api/control/status").then(r=>r.json()).catch(()=>null);'
     'const e=document.getElementById("gain-input")||document.getElementById("cam-gain");'
     'if(!s||!s.hdr_available||!e)return;'
-    'const l=document.createElement("label");l.style.cssText="display:flex;gap:6px;align-items:center;font-size:12px;margin-top:4px";'
+    'const l=document.createElement("label");l.style.cssText="display:flex;gap:6px;align-items:center;font-size:12px;margin-top:4px;grid-column:1/-1";'
     'l.title="ClearHDR du capteur : ~14,6 IL au lieu de 12,4 à gain 1, cadence ÷2, gain ≤ ×15,8, plein champ seulement";'
     'const c=document.createElement("input");c.type="checkbox";c.checked=s.hdr;'
     'l.append(c,document.createTextNode("HDR capteur (ClearHDR)"));e.insertAdjacentElement("afterend",l);'
@@ -119,7 +105,7 @@ async def mc_file(path: str) -> Response:
         return FileResponse(target)
     text = target.read_text(encoding="utf-8").replace("/static/", "/mc/")
     if target.suffix == ".html":
-        text = text.replace("</head>", _HIDE_NAV + _MODE_LINK + _GPU_BADGE + _HCG_GAIN + _HDR_TOGGLE + _SENSOR_ZONE + "</head>", 1)
+        text = text.replace("</head>", _HIDE_NAV + _MODE_LINK + _GPU_BADGE + _HDR_TOGGLE + _SENSOR_ZONE + "</head>", 1)
     media = mimetypes.guess_type(target.name)[0] or "text/plain"
     if target.suffix == ".js":
         media = "text/javascript"

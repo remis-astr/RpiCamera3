@@ -1,1 +1,1 @@
-remis-astr/Multicam opt/minicam/web @ 2d1cbd4 2026-10-27 sensor_zone.js: ignore a server without /api/sensor_zone (Multicam pages served by Rpicamera3 got a 404 JSON body and drew a broken field)
+remis-astr/Multicam opt/minicam/web @ e0f745b 2026-11-17 Lucky / Live Stack: the live view releases the RAW stream while its tab is hidden, so the Camera page preview resumes (a running stack keeps going)

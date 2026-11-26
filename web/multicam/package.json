@@ -1,1 +1,1 @@
-{"type": "module", "private": true, "description": "Marque les modules de Multicam comme ES modules pour Node (moteur Live Stack « Multicam DSO » sur le Pi 5) ; ignoré par les navigateurs."}
+{"type": "module", "private": true}

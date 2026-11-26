@@ -266,6 +266,8 @@ async function runPreview() {
   }
 }
 
+const elPreviewPaused = document.getElementById('preview-paused-banner');
+
 async function previewLoop() {
   while (previewRunning) {
     const t0 = performance.now();
@@ -275,6 +277,9 @@ async function previewLoop() {
       if (!resp.ok) {
         period = 1000;  // 503 = pas encore d'image (caméra indisponible)
       } else {
+        const paused = resp.headers.get('X-Preview-Paused') === 'raw';
+        elPreviewPaused?.classList.toggle('hidden', !paused);
+        if (paused) period = 1000;  // même image tant que le flux RAW est pris
         const blob = await resp.blob();
         const bmp  = await createImageBitmap(blob);
         const ar = bmp.width / bmp.height;
@@ -582,6 +587,8 @@ elBtnShutdown.addEventListener('click', () => sysAction('shutdown', 'Arrêt'));
 const elSensorSelect    = document.getElementById('sensor-select');
 const elBtnSensorApply  = document.getElementById('btn-sensor-apply');
 const elSensorStatus    = document.getElementById('sensor-status');
+const elOrientSelect    = document.getElementById('orientation-select');
+const elOrientStatus    = document.getElementById('orientation-status');
 
 async function _sensorRefresh() {
   try {
@@ -596,8 +603,32 @@ async function _sensorRefresh() {
       });
     }
     elSensorSelect.value = j.sensor;
+    elOrientSelect.disabled = j.orientation == null;
+    if (j.orientation != null) elOrientSelect.value = String(j.orientation);
   } catch (_) {}
 }
+
+elOrientSelect.addEventListener('change', async () => {
+  const orientation = Number(elOrientSelect.value);
+  elOrientSelect.disabled = true;
+  elOrientStatus.textContent = 'Changement en cours…';
+  try {
+    const r = await fetch('/system/orientation', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orientation }),
+    });
+    const j = await r.json();
+    elOrientStatus.textContent = j.ok
+      ? `Orientation : ${elOrientSelect.selectedOptions[0].textContent}`
+      : `Erreur : ${j.detail}`;
+    if (!j.ok) _sensorRefresh();
+  } catch (e) {
+    elOrientStatus.textContent = `Erreur : ${e}`;
+    _sensorRefresh();
+  }
+  elOrientSelect.disabled = false;
+});
 
 elBtnSensorApply.addEventListener('click', async () => {
   const sensor = elSensorSelect.value;

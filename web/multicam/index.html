@@ -112,6 +112,7 @@ try { if (localStorage.getItem('minicam.theme') === 'night') document.documentEl
       </div>
       <div class="view-banner">
         <div id="camera-error-banner" class="error-banner hidden"></div>
+        <div id="preview-paused-banner" class="warn-box hidden">Aperçu en pause : une page Lucky Stack ou Live Stack lit le flux de la caméra (peut-être dans un autre onglet). L'image affichée est la dernière d'avant ; ferme cette page pour reprendre l'aperçu.</div>
       </div>
       <div id="focus-panel" class="focus-panel hidden">
         <canvas id="focus-zoom-canvas" width="160" height="160"></canvas>
@@ -254,6 +255,17 @@ try { if (localStorage.getItem('minicam.theme') === 'night') document.documentEl
           <select id="sensor-select"></select>
         </div>
         <button id="btn-sensor-apply" class="btn-warning">Appliquer (redémarrage)</button>
+        <div class="field">
+          <label for="orientation-select">Orientation de l'image</label>
+          <select id="orientation-select">
+            <option value="0">Normale</option>
+            <option value="3">Retournée 180°</option>
+            <option value="1">Miroir gauche-droite</option>
+            <option value="2">Miroir haut-bas</option>
+          </select>
+        </div>
+        <p class="note">Faite par le capteur : aperçu, photos, empilements et timelapse sortent tous dans ce sens. 180° : capteur monté à l'envers, Newton. Miroir : renvoi coudé (lunette, Schmidt-Cassegrain). Gardée pour chaque capteur. Après un changement, refaire la calibration du guidage.</p>
+        <div id="orientation-status" class="sys-status"></div>
         <p class="note">Vérifiez que le bon capteur est physiquement branché avant d'appliquer : un mauvais appariement rend la caméra indisponible jusqu'à correction.</p>
         <div id="sensor-status" class="sys-status"></div>
 
@@ -283,6 +295,7 @@ try { if (localStorage.getItem('minicam.theme') === 'night') document.documentEl
 </div>
 
 <script src="/static/app.js"></script>
+<script src="/static/gain_badge.js"></script>
 <script src="/static/sensor_zone.js"></script>
 <script type="module">
 import { initShell } from '/static/ui_shell.js';
