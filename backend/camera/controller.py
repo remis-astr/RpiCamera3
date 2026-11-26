@@ -74,6 +74,11 @@ class CameraController:
         # Appelées par picamera2 (son thread caméra) pour chaque image
         # produite — présélection du flux /ws/raw (voir add_frame_callback).
         self._frame_callbacks: list = []
+        # Captures RAW seules en cours (SER, empilements) : le flux ISP "main"
+        # passe à RAW_ONLY_MAIN_WIDTH px. En pleine taille il plafonne le
+        # pipeline (mesuré 2026-11-26 : 4K ~30 i/s au lieu de 43,8, crop
+        # 1920×1080 ~105 au lieu de 137,6) ; picamera2 ne permet pas de s'en passer.
+        self._raw_only: set[str] = set()
 
     # ── Propriétés attendues par le flux /ws/raw (contrat Multicam) ──────
     @property
@@ -122,6 +127,34 @@ class CameraController:
         mode = self.current_raw_mode
         log.info("Caméra ouverte: %s / mode %s (%s)", self.profile.name, mode.name, mode.size)
 
+    RAW_ONLY_MAIN_WIDTH = 640
+
+    @property
+    def raw_only(self) -> bool:
+        return bool(self._raw_only)
+
+    def set_raw_only(self, owner: str, on: bool) -> None:
+        """`owner` (« ser », « lucky », « live », « galaxy ») n'a besoin que du
+        RAW : tant qu'au moins un l'est, flux main réduit (relance du flux,
+        sans réouverture, seulement quand l'état change). Jamais depuis le
+        thread caméra de picamera2."""
+        with self._lock:
+            before = bool(self._raw_only)
+            if on:
+                self._raw_only.add(owner)
+            else:
+                self._raw_only.discard(owner)
+            if bool(self._raw_only) != before and self._picam2 is not None:
+                self._restart()
+                log.warning("Flux main %s", "réduit (capture RAW seule)" if self._raw_only else "rétabli")
+
+    def _main_size(self, mode: RawMode) -> tuple[int, int]:
+        w, h = mode.delivered_size
+        if not self._raw_only or w <= self.RAW_ONLY_MAIN_WIDTH:
+            return (w, h)
+        mw = self.RAW_ONLY_MAIN_WIDTH
+        return (mw, max(2, round(mw * h / w / 2) * 2))
+
     def _configure(self, picam2) -> None:
         mode = self.current_raw_mode
         config = picam2.create_video_configuration(
@@ -134,7 +167,7 @@ class CameraController:
             # sans ce flag, stride/framesize correspondent à du compressé,
             # pas aux bits/pixel attendus.
             raw={"size": mode.size, "format": "SRGGB" + str(bits_from_format(mode.format)), "unpacked": True},
-            main={"size": mode.delivered_size},
+            main={"size": self._main_size(mode)},
         )
         picam2.configure(config)
         raw = picam2.camera_configuration()["raw"]
@@ -479,6 +512,7 @@ class CameraController:
             "sensor_size": list(self.profile.raw_size), "crop_offset": list(self.crop_offset),
             "crop_movable": self.profile.crop_ctrl_ids is not None,
             "open": self._picam2 is not None,
+            "raw_only": sorted(self._raw_only),
         }
 
     def capture_preview_jpeg(self, quality: int = 80) -> bytes:

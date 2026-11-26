@@ -305,6 +305,9 @@ static const u64 link_freqs[] = {
 	[IMX585_LINK_FREQ_1188MHZ] = 1188000000ULL,
 };
 
+/* Plancher HMAX de la lecture rapide des crops (voir imx585_update_hmax) */
+#define IMX585_CROP_FAST_HMAX_MIN	480
+
 /* min HMAX for 4-lane 4K full res mode, x2 for 2-lane */
 static const u16 HMAX_table_4lane_4K[] = {
 	[IMX585_LINK_FREQ_297MHZ]  = 1584,
@@ -1130,7 +1133,14 @@ static void imx585_update_hmax(struct imx585 *imx585)
 
 		if (supported_modes[i].is_crop_mode && imx585->crop_fast_ctrl &&
 		    imx585->crop_fast_ctrl->val && !imx585->clear_hdr) {
-			const u32 floor = HMAX_table_4lane_4K[IMX585_LINK_FREQ_1188MHZ];
+			/*
+			 * Plancher de lecture (horloge interne 74,25 MHz, indépendant
+			 * du lien) : à HMAX <= 420 le signal est faux (niveau et bruit
+			 * aberrants, cadence qui s'effondre) ; 450 bon. Mesuré sur
+			 * l'IMX585 de l'A7S puis ici (396 : signal ×0,45 à ×4,5,
+			 * bruit ×4) → 480, ~7 % de marge.
+			 */
+			const u32 floor = IMX585_CROP_FAST_HMAX_MIN;
 
 			h = max(floor, DIV_ROUND_UP(factor * supported_modes[i].width,
 						    IMX585_NATIVE_WIDTH));

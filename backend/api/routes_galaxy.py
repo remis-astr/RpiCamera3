@@ -95,9 +95,11 @@ async def camera_start(body: CameraBody, request: Request) -> JSONResponse:
     cfg.quality.min_stars = body.min_stars
     cfg.quality.star_detection_sigma = body.star_sigma
     pause_preview(app)
+    await asyncio.to_thread(app.state.camera.set_raw_only, "galaxy", True)   # aperçu de l'empilement à la place
     try:
         ctrl.start_camera(app.state.camera, cfg)
     except Exception as exc:
+        await asyncio.to_thread(app.state.camera.set_raw_only, "galaxy", False)
         resume_preview(app)
         return JSONResponse({"error": str(exc)}, status_code=500)
     return JSONResponse({"started": "camera"})
@@ -110,6 +112,7 @@ async def camera_stop(request: Request) -> JSONResponse:
         return JSONResponse({"stopped": False})
     # stop() attend la fin de la pose (jusqu'à 10 s) : hors boucle asyncio
     await asyncio.to_thread(ctrl.stop_camera)
+    await asyncio.to_thread(request.app.state.camera.set_raw_only, "galaxy", False)
     if _camera_user(request) is None and request.app.state.raw_clients == 0:
         resume_preview(request.app)
     return JSONResponse({"stopped": True})

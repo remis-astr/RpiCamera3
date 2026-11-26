@@ -146,9 +146,10 @@ IMX585 = SensorProfile(
     crop_ctrl_ids=(0x0098290A, 0x0098290B),
     roi_ctrl_ids=(0x0098290C, 0x0098290D),
     crop_fast_ctrl_id=0x0098290E,
-    # link-frequency 720 MHz (4 voies) : HMAX 660 en plein champ, 396 au plus
-    # rapide (valeur 4K à 1188 MHz) ; trame plein champ 2250 lignes.
-    crop_timing=CropTiming(clock_hz=74.25e6, hmax=660, hmax_floor=396,
+    # link-frequency 720 MHz (4 voies) : HMAX 660 en plein champ, 480 au plus
+    # rapide (plancher de lecture : ≤ 420 signal faux, mesuré 2026-11-26) ;
+    # trame plein champ 2250 lignes.
+    crop_timing=CropTiming(clock_hz=74.25e6, hmax=660, hmax_floor=480,
                            vblank_lines=48, full_width=3856, full_vmax=2250),
     # Mesuré le 2026-10-20 (tools/measure_imx585_hcg.py) : HCG = ×5,85 ; au gain
     # analogique minimal du HCG (3,24, imposé par le driver), soit ×19 effectif,

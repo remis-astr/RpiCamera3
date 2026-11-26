@@ -254,7 +254,10 @@ $("crop-draw").addEventListener("click", () => {
 document.querySelectorAll("[data-capture]").forEach((b) => {
   b.addEventListener("click", async () => {
     b.disabled = true;
-    try { await fetch("/api/capture/" + b.dataset.capture); $("rec-status").textContent = "Photo enregistrée"; }
+    try {
+      const r = await fetch("/api/capture/" + b.dataset.capture);
+      $("rec-status").textContent = r.ok ? "Photo enregistrée" : "⚠ " + ((await r.json().catch(() => ({}))).error || `erreur ${r.status}`);
+    }
     finally { b.disabled = false; }
   });
 });
@@ -270,7 +273,7 @@ async function startRecording(kind) {
   if (kind === "stop") res = await api("/api/record/stop", { method: "POST" });
   else {
     let path, body;
-    if (kind === "video-ser") { path = "/api/record/video"; body = { format: "ser", duration_s: duration }; }
+    if (kind === "video-ser") { path = "/api/record/video"; body = { format: "ser", duration_s: duration, bits: parseInt($("ser-bits").value) || 0 }; }
     else if (kind === "video-h264") { path = "/api/record/video"; body = { format: "h264", duration_s: duration }; }
     else if (kind === "timelapse") {
       path = "/api/record/timelapse";
@@ -282,8 +285,27 @@ async function startRecording(kind) {
     else if (kind === "allsky") { path = "/api/record/allsky"; body = allskyParams(interval); }
     res = await api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   }
-  $("rec-status").textContent = res.error ? "⚠ " + res.error : JSON.stringify(res);
+  $("rec-status").textContent = res.error ? "⚠ " + res.error : res.ser ? serText(res.ser) : JSON.stringify(res);
 }
+function serText(v) {
+  const st = { recording: "● SER", flushing: "⏳ SER, écriture du tampon", done: "SER terminé", error: "⚠ SER" }[v.state] || v.state;
+  let t = `${st} : ${v.captured} images (${v.width}×${v.height}, ${v.bits} bits)`;
+  if (v.fps) t += ` · ${v.fps} i/s`;
+  t += v.dropped ? ` · ⚠ ${v.dropped} perdues` : " · 0 perdue";
+  if (v.state === "recording" || v.state === "flushing") t += ` · tampon ${v.buffer_used}/${v.buffer_frames}`;
+  else t += ` · ${v.size_mb} Mo${v.write_mbps ? `, ${v.write_mbps} Mo/s` : ""}`;
+  if (v.stop_reason && v.state !== "recording") t += ` (${v.stop_reason})`;
+  if (v.error) t += ` — ${v.error}`;
+  return t + ` → ${v.filename}`;
+}
+async function refreshSerEstimate() {
+  try {
+    const e = await api(`/api/record/ser/estimate?bits=${parseInt($("ser-bits").value) || 0}`);
+    $("ser-estimate").textContent = `SER ${e.width}×${e.height} ${e.bits} bits · ≤ ${e.fps} i/s, ${e.in_mbps} Mo/s · tampon RAM ${e.buffer_frames} images` +
+      (e.buffer_s != null ? ` (${e.buffer_s} s)` : "");
+  } catch (err) {}
+}
+$("ser-bits").addEventListener("change", refreshSerEstimate);
 function allskyParams(interval) {
   const num = (id) => parseFloat($(id).value) || 0;
   return {
@@ -299,6 +321,7 @@ function allskyParams(interval) {
 async function refreshRecStatus() {
   try {
     const s = await api("/api/record/status");
+    if (s.kind === "ser" && s.ser) { $("rec-status").textContent = serText(s.ser); return; }
     if (s.active || (s.kind === "allsky" && s.video)) {
       let t = (s.active ? "● enreg. " : "terminé : ") + `${s.frames || 0} vues`;
       if (s.kind === "allsky") {
@@ -332,6 +355,7 @@ $("as-assemble").addEventListener("click", async () => {
   loadAllskySessions();
 });
 setInterval(refreshRecStatus, 2000);
+refreshSerEstimate(); setInterval(refreshSerEstimate, 5000);
 
 // ── Galerie ─────────────────────────────────────────────────────────────
 $("gallery-cat").addEventListener("change", loadGallery);

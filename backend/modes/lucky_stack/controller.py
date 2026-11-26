@@ -87,7 +87,7 @@ class LuckyStackController:
 
     def _live_loop(self, camera, restack_interval_s: float, record_ser: bool) -> None:
         stop = self._stop   # signal propre à CETTE exécution (voir _reset)
-        from backend.capture.ser import SerWriter
+        from backend.capture.ser import SerWriter, sensor_unix
 
         writer = None
         ingest_done = threading.Event()
@@ -103,10 +103,11 @@ class LuckyStackController:
                                    color_id=_BAYER_TO_COLOR_ID.get(mode.bayer, 8))
                 shift = max(0, 16 - bits)   # MSB-justifié → vraies valeurs (voir video.py)
             while not stop.is_set():
-                arr, _meta = camera.capture_raw_array()
+                arr, meta = camera.capture_raw_array()
                 self.engine.add_frame(arr)
                 if writer is not None:
-                    writer.add_frame((arr >> shift).astype(np.uint16) if shift else arr)
+                    writer.add_frame((arr >> shift).astype(np.uint16) if shift else arr,
+                                     sensor_unix(meta.sensor_timestamp_ns))
                 self.progress["ingested"] += 1
         except Exception:
             log.exception("Boucle Lucky live interrompue")

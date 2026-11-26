@@ -1,6 +1,7 @@
 """Routes du mode Live Stack — pilotage live/rejeu + affichage du stack."""
 from __future__ import annotations
 
+import asyncio
 from typing import Literal
 
 from fastapi import APIRouter, Request
@@ -55,7 +56,14 @@ async def start_live(body: StartBody, request: Request) -> JSONResponse:
     release_others(request.app, "live")
     _apply(ctrl, body)
     pause_preview(request.app)
-    ctrl.start_live(request.app.state.camera)
+    camera = request.app.state.camera
+    await asyncio.to_thread(camera.set_raw_only, "live", True)   # aperçu du stack à la place
+    try:
+        ctrl.start_live(camera)
+    except Exception:
+        await asyncio.to_thread(camera.set_raw_only, "live", False)
+        resume_preview(request.app)
+        raise
     return JSONResponse({"started": "live"})
 
 
@@ -98,6 +106,7 @@ async def stretch(body: StretchBody, request: Request) -> JSONResponse:
 async def stop(request: Request) -> JSONResponse:
     ctrl = _controller(request)
     ctrl.stop()
+    await asyncio.to_thread(request.app.state.camera.set_raw_only, "live", False)
     resume_preview(request.app)
     return JSONResponse({"stopped": True})
 

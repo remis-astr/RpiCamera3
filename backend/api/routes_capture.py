@@ -9,7 +9,7 @@ import asyncio
 import io
 
 from fastapi import APIRouter, Request
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 
 from backend.capture.fits_writer import fits_black_level, true_values, write_fits
 
@@ -20,6 +20,9 @@ async def capture_png(request: Request) -> Response:
     from PIL import Image
 
     camera = request.app.state.camera
+    if camera.raw_only:
+        return JSONResponse({"error": "photo PNG indisponible pendant un SER ou un empilement (FITS possible)"},
+                            status_code=409)
     jpeg = await asyncio.get_event_loop().run_in_executor(None, camera.capture_preview_jpeg, 95)
     image = Image.open(io.BytesIO(jpeg))
     buf = io.BytesIO()

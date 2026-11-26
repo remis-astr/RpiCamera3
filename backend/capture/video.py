@@ -2,17 +2,19 @@
 
 Formats, par ordre d'importance pour l'astro :
 
-- **RAW12 Bayer → SER** (planétaire, le format critique) : chaque frame RAW
-  est écrite telle quelle dans un .ser (spec LUCAM-RECORDER), timestamps en
-  trailer (SER v3), compatible AutoStakkert!3 / RegiStax / PIPP. C'est ce
-  qui alimente le mode Lucky Stack en rejeu.
+- **RAW12 Bayer → SER** (planétaire, le format critique) : chaque image RAW
+  du capteur est écrite dans un .ser (spec LUCAM-RECORDER), horodatages UTC
+  du capteur en trailer (SER v3), compatible AutoStakkert!3 / RegiStax / PIPP.
+  Tampon RAM + thread d'écriture (capture/ser_recorder.py) : images perdues
+  comptées, 8 bits ou profondeur du capteur, ROI centré. C'est ce qui
+  alimente le mode Lucky Stack en rejeu.
 
   Point de format soigné (vérifié sur IMX585 réel) : le flux raw unpacked
   de picamera2 livre le 12-bit **MSB-justifié** dans un conteneur 16 bits
   (valeur = sensor12 << 4, donc multiples de 16). Un SER annoncé pixel_depth
   =12 doit contenir les VRAIES valeurs 12-bit (0-4095), sinon les logiciels
   de stacking mésinterprètent la plage dynamique. On redescend donc en LSB
-  (>> (16 - bits)) avant écriture. `justify_shift` rend ça explicite.
+  (>> (16 - bits)) avant écriture (SerRecorder.shift).
 
 - **H.264 / MJPEG** (vidéo générale) : via les encodeurs picamera2 (matériel
   H.264 du Pi), sortie fichier directe.
@@ -28,8 +30,7 @@ from pathlib import Path
 
 import numpy as np
 
-from backend.camera.sensors import bits_from_format
-from backend.capture.ser import BAYER_COLOR_IDS, SerWriter
+from backend.capture.ser_recorder import SerRecorder
 
 log = logging.getLogger(__name__)
 
@@ -47,55 +48,32 @@ class VideoRecorder:
         self.recording = False
         self.frames_written = 0
         self.last_path: str | None = None
+        self.ser: SerRecorder | None = None
 
     # ── SER RAW (planétaire) ─────────────────────────────────────────────
 
-    def record_ser_raw(self, path: str | Path, duration_s: float, fps: float = 0.0) -> None:
-        """Lance l'enregistrement RAW12 → SER en arrière-plan.
+    def record_ser_raw(self, path: str | Path, duration_s: float, fps: float = 0.0,
+                       bits: int = 0, roi: tuple[int, int] | None = None,
+                       max_frames: int = 0, on_capture_end=None) -> None:
+        """Lance l'enregistrement RAW → SER (tampon RAM, voir SerRecorder).
 
-        fps=0 → cadence capteur maximale. duration_s → durée cible.
-        """
+        fps=0 → toutes les images du capteur ; sinon une image au plus par
+        1/fps s. bits : 0 = profondeur du capteur (vraies valeurs), 8 = octet
+        de poids fort. roi : (l, h) centré, recadrage logiciel. Arrêt à
+        duration_s (temps capteur) ou max_frames (0 = sans limite)."""
         if self.recording:
             raise RuntimeError("enregistrement déjà en cours")
         self._stop.clear()
         self.frames_written = 0
-        self.recording = True
         self.last_path = str(path)
-        self._thread = threading.Thread(
-            target=self._ser_loop, args=(Path(path), duration_s, fps),
-            daemon=True, name="video-ser")
-        self._thread.start()
+        self.ser = SerRecorder(self.camera, Path(path), bits=bits, roi=roi, fps=fps,
+                               max_frames=max_frames, max_seconds=duration_s,
+                               on_done=self._ser_done, on_capture_end=on_capture_end)
+        self.recording = True
 
-    def _ser_loop(self, path: Path, duration_s: float, fps: float) -> None:
-        mode = self.camera.current_raw_mode
-        bits = bits_from_format(mode.format)   # 16 en ClearHDR
-        color_id = _BAYER_TO_COLOR_ID.get(mode.bayer, 8)
-        # MSB-justifié 16 bits → vraies valeurs `bits`-bit
-        justify_shift = max(0, 16 - bits)
-        w, h = mode.delivered_size
-
-        period = (1.0 / fps) if fps > 0 else 0.0
-        path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            with SerWriter(path, w, h, bit_depth=bits, color_id=color_id) as writer:
-                t_end = time.monotonic() + duration_s
-                next_t = time.monotonic()
-                while not self._stop.is_set() and time.monotonic() < t_end:
-                    arr, _meta = self.camera.capture_raw_array()
-                    if justify_shift:
-                        arr = (arr >> justify_shift).astype(np.uint16)
-                    writer.add_frame(arr)
-                    self.frames_written += 1
-                    if period:
-                        next_t += period
-                        sleep = next_t - time.monotonic()
-                        if sleep > 0:
-                            time.sleep(sleep)
-        except Exception:
-            log.exception("Échec enregistrement SER RAW")
-        finally:
-            self.recording = False
-            log.info("SER RAW terminé: %d frames → %s", self.frames_written, path)
+    def _ser_done(self, rec: "SerRecorder") -> None:
+        self.frames_written = rec.written
+        self.recording = False
 
     # ── Vidéo encodée (H.264 / MJPEG) ────────────────────────────────────
 
@@ -135,6 +113,17 @@ class VideoRecorder:
             log.info("Vidéo %s terminée → %s", codec, path)
 
     def stop(self) -> None:
+        """Arrête la capture ; un SER finit de vider son tampon en arrière-plan
+        (`recording` reste vrai jusque-là)."""
         self._stop.set()
+        if self.ser is not None:
+            self.ser.request_stop("arrêt demandé")
         if self._thread is not None:
             self._thread.join(timeout=5.0)
+
+    def status(self) -> dict | None:
+        if self.ser is not None:
+            st = self.ser.status()
+            self.frames_written = st["written"]
+            return st
+        return None

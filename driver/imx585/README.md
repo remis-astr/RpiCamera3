@@ -10,7 +10,7 @@ C'est la copie de référence de `/usr/src/imx585-0.0.1` (DKMS).
 |---|---|---|
 | Crop X/Y Offset | BASE+10/11 | position de la fenêtre des modes crop (depuis le centre, px natifs) |
 | ROI Width/Height | BASE+12/13 | taille de la fenêtre libre (8e mode, pas 16×4, min 256×128) ; verrouillé pendant le flux |
-| Crop Fast Readout | BASE+14 | durée de ligne des crops réduite avec la largeur (HMAX ≥ 396 au lieu de 660 fixe) |
+| Crop Fast Readout | BASE+14 | durée de ligne des crops réduite avec la largeur (HMAX ≥ 480 au lieu de 660 fixe ; ≤ 420 donne un signal faux) |
 
 `BASE` = `V4L2_CID_USER_BASE + 0x2000`. Modes : binning 2×2, natif, 5 crops fixes
 (2880×2160 … 640×480) et la fenêtre libre. Le rectangle de crop réel est rapporté à

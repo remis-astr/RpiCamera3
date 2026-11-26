@@ -6,12 +6,15 @@ déjà en thread ; ces routes ne font que les piloter et exposer leur état.
 """
 from __future__ import annotations
 
+import asyncio
+import threading
 from typing import Literal
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from backend.api.routes_preview import pause_preview, resume_preview
 from backend.capture.allsky import AllSkyConfig, AllSkySession, assemble_video
 from backend.capture.timelapse import TimelapseConfig, TimelapseSession
 from backend.capture.video import VideoRecorder
@@ -33,7 +36,11 @@ def _busy(request: Request) -> bool:
 class VideoBody(BaseModel):
     format: str = "ser"                 # ser | h264 | mjpeg
     duration_s: float = Field(10.0, gt=0)
-    fps: float = 0.0
+    fps: float = Field(0.0, ge=0)       # SER : 0 = toutes les images du capteur
+    bits: Literal[0, 8] = 0             # SER : 0 = profondeur du capteur, 8 = octet de poids fort
+    roi_w: int = Field(0, ge=0)         # SER : recadrage logiciel centré (0 = image entière)
+    roi_h: int = Field(0, ge=0)
+    max_frames: int = Field(0, ge=0)
 
 
 class TimelapseBody(BaseModel):
@@ -76,9 +83,32 @@ async def start_video(body: VideoBody, request: Request) -> JSONResponse:
     request.app.state.recording = rec
     if body.format == "ser":
         path = storage.video_path("ser")
-        rec.record_ser_raw(path, body.duration_s, body.fps)
+        roi = (body.roi_w, body.roi_h) if body.roi_w and body.roi_h else None
+        # L'aperçu copie le flux main dans le thread caméra de picamera2, celui
+        # qui nous passe chaque image : en pause pendant la capture.
+        # Flux main réduit pendant la capture (aperçu inutile, voir
+        # CameraController.set_raw_only) ; rétabli dès la fin de la capture,
+        # hors du thread caméra (request_stop peut y être appelé).
+        app = request.app
+        pause_preview(app)
+        await asyncio.to_thread(camera.set_raw_only, "ser", True)
+
+        def _capture_end() -> None:
+            def _restore() -> None:
+                camera.set_raw_only("ser", False)
+                resume_preview(app)
+            threading.Thread(target=_restore, daemon=True, name="ser-restore").start()
+
+        try:
+            rec.record_ser_raw(path, body.duration_s, body.fps, bits=body.bits, roi=roi,
+                               max_frames=body.max_frames, on_capture_end=_capture_end)
+        except (RuntimeError, OSError) as e:
+            await asyncio.to_thread(camera.set_raw_only, "ser", False)
+            resume_preview(app)
+            request.app.state.recording = None
+            return JSONResponse({"error": str(e)}, status_code=507)
+        return JSONResponse({"started": True, "format": "ser", "path": str(path), "ser": rec.status()})
     elif body.format in ("h264", "mjpeg"):
-        import threading
         path = storage.video_path(body.format)
         threading.Thread(target=rec.record_encoded,
                          args=(path, body.duration_s, body.format),
@@ -86,6 +116,15 @@ async def start_video(body: VideoBody, request: Request) -> JSONResponse:
     else:
         return JSONResponse({"error": "format: ser | h264 | mjpeg"}, status_code=400)
     return JSONResponse({"started": True, "format": body.format, "path": str(path)})
+
+
+@router.get("/ser/estimate")
+async def ser_estimate(request: Request, bits: int = 0, roi_w: int = 0, roi_h: int = 0) -> JSONResponse:
+    """Taille d'image, débit, durée tenue par le tampon RAM au réglage courant."""
+    from backend.capture.ser_recorder import estimate
+    roi = (roi_w, roi_h) if roi_w and roi_h else None
+    return JSONResponse(estimate(request.app.state.camera, request.app.state.storage._dated("videos"),
+                                 8 if bits == 8 else 0, roi))
 
 
 @router.post("/timelapse")
@@ -132,6 +171,10 @@ async def recording_status(request: Request) -> JSONResponse:
         return JSONResponse({"active": False})
     busy = _busy(request)
     info: dict = {"active": busy}
+    ser = r.status() if isinstance(r, VideoRecorder) else None
+    if ser is not None:
+        info["kind"] = "ser"
+        info["ser"] = ser
     if hasattr(r, "frames_written"):
         info["frames"] = r.frames_written
     st = getattr(r, "state", None)

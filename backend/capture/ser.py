@@ -13,6 +13,7 @@ attendre une nuit claire.
 """
 from __future__ import annotations
 
+import datetime
 import struct
 import time
 from dataclasses import dataclass
@@ -35,6 +36,29 @@ BAYER_GBRG = 10
 BAYER_BGGR = 11
 COLOR_RGB = 100
 COLOR_BGR = 101
+
+# Horodatages SER : entiers 64 bits en pas de 100 ns depuis le 1er janvier de
+# l'an 1 (DateTime .NET). En-tête : heure locale (162) puis UTC (170) ; trailer
+# (SER v3) : un horodatage UTC par image.
+TICKS_1970 = 621355968000000000
+
+
+def ticks(unix_s: float) -> int:
+    """Secondes Unix → pas de 100 ns depuis l'an 1."""
+    return TICKS_1970 + round(unix_s * 1e7)
+
+
+def unix_from_ticks(t: int) -> float:
+    return (t - TICKS_1970) / 1e7
+
+
+def sensor_unix(sensor_timestamp_ns: int) -> float:
+    """SensorTimestamp de libcamera (CLOCK_MONOTONIC, début de lecture de
+    l'image) → temps Unix. 0 (absent) → maintenant."""
+    if not sensor_timestamp_ns:
+        return time.time()
+    return sensor_timestamp_ns / 1e9 + (time.time() - time.monotonic())
+
 
 BAYER_COLOR_IDS = {BAYER_RGGB, BAYER_GRBG, BAYER_GBRG, BAYER_BGGR}
 
@@ -130,6 +154,15 @@ class SerReader:
             return img
         return arr.reshape(h.height, h.width)
 
+    def timestamps(self) -> list[int] | None:
+        """Horodatages du trailer (pas de 100 ns depuis l'an 1), None si absent."""
+        h = self.header
+        self._f.seek(HEADER_SIZE + h.frame_count * h.frame_bytes)
+        raw = self._f.read(8 * h.frame_count)
+        if len(raw) < 8 * h.frame_count or h.frame_count == 0:
+            return None
+        return np.frombuffer(raw, dtype="<i8").tolist()
+
     def __iter__(self):
         for i in range(self.n_frames):
             yield self.frame(i)
@@ -144,26 +177,35 @@ class SerReader:
         self.close()
 
 
-def _build_header_bytes(width: int, height: int, bit_depth: int, color_id: int) -> bytes:
+def build_header(width: int, height: int, bit_depth: int, color_id: int,
+                 frame_count: int = 0, start_unix: float | None = None,
+                 instrument: str = "Raspberry Pi Camera") -> bytes:
+    """En-tête de 178 octets. `start_unix` : début de l'enregistrement
+    (défaut : maintenant), écrit en heure locale et en UTC."""
+    if start_unix is None:
+        start_unix = time.time()
+    off = datetime.datetime.fromtimestamp(start_unix).astimezone().utcoffset() or datetime.timedelta()
     header = bytearray(HEADER_SIZE)
     header[0:14] = SIGNATURE
     struct.pack_into("<I", header, 14, 0)          # LuID
     struct.pack_into("<I", header, 18, color_id)
-    struct.pack_into("<I", header, 22, 0)           # LittleEndian
+    struct.pack_into("<I", header, 22, 0)           # LittleEndian (0 = petit-boutiste, comme FireCapture/SharpCap)
     struct.pack_into("<I", header, 26, width)
     struct.pack_into("<I", header, 30, height)
     struct.pack_into("<I", header, 34, bit_depth)
-    struct.pack_into("<I", header, 38, 0)           # FrameCount, mis à jour à la fermeture
+    struct.pack_into("<I", header, 38, frame_count)
     header[42:42 + len(b"Rpicamera3")] = b"Rpicamera3"
-    header[82:82 + len(b"Raspberry Pi Camera")] = b"Raspberry Pi Camera"
-    timestamp = int(time.time() * 1_000_000)
-    struct.pack_into("<Q", header, 162, timestamp)
-    struct.pack_into("<Q", header, 170, timestamp)
+    inst = instrument.encode("ascii", "replace")[:40]
+    header[82:82 + len(inst)] = inst
+    struct.pack_into("<q", header, 162, ticks(start_unix + off.total_seconds()))
+    struct.pack_into("<q", header, 170, ticks(start_unix))
     return bytes(header)
 
 
 class SerWriter:
-    """Écrit un SER Bayer ou RGB, timestamps en trailer (SER v3)."""
+    """Écrit un SER Bayer ou RGB, horodatages UTC en trailer (SER v3).
+    Écriture directe, image par image : pour l'enregistrement caméra à
+    cadence élevée, voir capture/video.py (tampon RAM + thread d'écriture)."""
 
     def __init__(self, path: str | Path, width: int, height: int,
                  bit_depth: int = 16, color_id: int = BAYER_RGGB) -> None:
@@ -175,17 +217,18 @@ class SerWriter:
         self._frame_count = 0
         self._timestamps: list[int] = []
         self._f = open(self.path, "wb")
-        self._f.write(_build_header_bytes(width, height, bit_depth, color_id))
+        self._f.write(build_header(width, height, bit_depth, color_id))
 
-    def add_frame(self, data: np.ndarray) -> None:
+    def add_frame(self, data: np.ndarray, unix_s: float | None = None) -> None:
+        """`unix_s` : instant de l'image (horodatage capteur ramené en temps
+        Unix, voir sensor_unix) ; défaut = maintenant."""
         dtype = np.uint8 if self.bit_depth <= 8 else np.dtype("<u2")
         self._f.write(np.ascontiguousarray(data, dtype=dtype).tobytes())
-        self._timestamps.append(int(time.time() * 1_000_000))
+        self._timestamps.append(ticks(time.time() if unix_s is None else unix_s))
         self._frame_count += 1
 
     def close(self) -> None:
-        for ts in self._timestamps:
-            self._f.write(struct.pack("<Q", ts))
+        self._f.write(np.asarray(self._timestamps, dtype="<i8").tobytes())
         self._f.close()
         with open(self.path, "r+b") as f:
             f.seek(38)

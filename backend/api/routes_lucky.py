@@ -1,6 +1,8 @@
 """Routes du mode Lucky Stack — pilotage live/rejeu + affichage du stack."""
 from __future__ import annotations
 
+import asyncio
+
 from typing import Literal
 
 from fastapi import APIRouter, Request
@@ -116,7 +118,14 @@ async def start_live(body: StartLiveBody, request: Request) -> JSONResponse:
     from backend.modes.lucky_stack.engine import LuckyStackRawEngine
     ctrl.engine = LuckyStackRawEngine(**ctrl._engine_kwargs)
     pause_preview(request.app)   # libère la caméra pour la capture Lucky continue
-    ctrl.start_live(request.app.state.camera, body.restack_interval_s, body.record_ser)
+    camera = request.app.state.camera
+    await asyncio.to_thread(camera.set_raw_only, "lucky", True)   # aperçu du stack à la place
+    try:
+        ctrl.start_live(camera, body.restack_interval_s, body.record_ser)
+    except Exception:
+        await asyncio.to_thread(camera.set_raw_only, "lucky", False)
+        resume_preview(request.app)
+        raise
     return JSONResponse({"started": "live", "record_ser": body.record_ser})
 
 
@@ -143,6 +152,7 @@ async def start_replay(body: ReplayBody, request: Request) -> JSONResponse:
 async def stop(request: Request) -> JSONResponse:
     ctrl = _controller(request)
     ctrl.stop()
+    await asyncio.to_thread(request.app.state.camera.set_raw_only, "lucky", False)
     resume_preview(request.app)   # rend la caméra à la preview
     return JSONResponse({"stopped": True})
 
