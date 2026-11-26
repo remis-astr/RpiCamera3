@@ -79,6 +79,13 @@ class CameraController:
         # pipeline (mesuré 2026-11-26 : 4K ~30 i/s au lieu de 43,8, crop
         # 1920×1080 ~105 au lieu de 137,6) ; picamera2 ne permet pas de s'en passer.
         self._raw_only: set[str] = set()
+        # Orientation de l'image (Transform de libcamera, faite par le
+        # capteur) : bit 0 miroir gauche-droite, bit 1 miroir haut-bas,
+        # 3 = 180° ; gardée par capteur. L'IMX585 garde l'ordre RGGB dans les
+        # quatre cas (il décale sa lecture ; tools/flip_check_imx585.py,
+        # 2026-11-26) : bayer inchangé.
+        from backend.config import read_state
+        self.orientation: int = int(read_state().get("orientations", {}).get(self.profile.name, 0)) & 3
 
     # ── Propriétés attendues par le flux /ws/raw (contrat Multicam) ──────
     @property
@@ -156,6 +163,7 @@ class CameraController:
         return (mw, max(2, round(mw * h / w / 2) * 2))
 
     def _configure(self, picam2) -> None:
+        from libcamera import Transform
         mode = self.current_raw_mode
         config = picam2.create_video_configuration(
             # unpacked=True : sur Pi 5, le pipeline PiSP/CFE livre par défaut
@@ -168,10 +176,15 @@ class CameraController:
             # pas aux bits/pixel attendus.
             raw={"size": mode.size, "format": "SRGGB" + str(bits_from_format(mode.format)), "unpacked": True},
             main={"size": self._main_size(mode)},
+            transform=Transform(hflip=self.orientation & 1, vflip=(self.orientation >> 1) & 1),
         )
         picam2.configure(config)
         raw = picam2.camera_configuration()["raw"]
         self._raw_stride = raw["stride"]
+        told = str(raw["format"])[1:5]
+        if told != mode.bayer:
+            log.warning("Bayer : libcamera annonce %s, profil %s (orientation %d)",
+                        told, mode.bayer, self.orientation)
         if tuple(raw["size"]) != tuple(mode.size):
             # libcamera a pris le mode capteur le plus proche : taille roi
             # pas encore relevée (CameraManager resté ouvert ?).
@@ -188,6 +201,31 @@ class CameraController:
         sa durée par défaut (~30 i/s) même en pose courte ; le plancher réel
         est celui du mode capteur, imposé par le driver."""
         return (self.exposure_us, self.exposure_us)
+
+    def set_orientation(self, orientation: int) -> None:
+        """Orientation (0 normale, 1 miroir gauche-droite, 2 miroir haut-bas,
+        3 = 180°), appliquée par le capteur : aperçu, photos, RAW, SER et
+        empilements dans le même sens. Le décalage du crop suit l'image
+        affichée (driver) : inversé sur les axes retournés pour garder la
+        même zone du ciel."""
+        orientation = int(orientation) & 3
+        with self._lock:
+            changed = self.orientation ^ orientation
+            if not changed:
+                return
+            x, y = self.crop_offset
+            self.crop_offset = (-x if changed & 1 else x, -y if changed & 2 else y)
+            self.orientation = orientation
+            if self._picam2 is not None:
+                self._restart()
+        from backend.config import read_state, write_state
+        state = read_state()
+        state["orientations"] = {**state.get("orientations", {}), self.profile.name: orientation}
+        try:
+            write_state(state)
+        except OSError:
+            log.exception("Orientation non enregistrée")
+        log.warning("Orientation %d", orientation)
 
     def set_mode(self, name: str) -> None:
         """Change de mode capteur à chaud (stop → reconfigure → start), en
@@ -513,6 +551,7 @@ class CameraController:
             "crop_movable": self.profile.crop_ctrl_ids is not None,
             "open": self._picam2 is not None,
             "raw_only": sorted(self._raw_only),
+            "orientation": self.orientation,
         }
 
     def capture_preview_jpeg(self, quality: int = 80) -> bytes:

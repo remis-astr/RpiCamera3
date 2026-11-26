@@ -101,6 +101,9 @@
           <input type="checkbox" id="hdr"> HDR capteur (ClearHDR)</label>
         <label class="pa-note" id="crop-fast-wrap" hidden title="Durée de ligne réduite avec la largeur de la fenêtre : jusqu'à ~1,7× la cadence sur les crops étroits. Expérimental : vérifier l'absence de défauts d'image.">
           <input type="checkbox" id="crop-fast"> Lecture rapide des crops (expérimental)</label>
+        <label style="margin-top:0.4rem" title="Faite par le capteur : aperçu, photos, RAW, SER et empilements dans le même sens. Gardée d'un démarrage à l'autre.">Orientation
+          <select id="cam-orient"><option value="0">normale</option><option value="3">180°</option>
+            <option value="1">miroir gauche-droite</option><option value="2">miroir haut-bas</option></select></label>
         <p class="pa-note" id="cam-mode-info"></p>
       </div>
       <div class="actions">

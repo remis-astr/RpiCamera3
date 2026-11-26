@@ -149,6 +149,7 @@ function showCamStatus(s) {
   for (const o of $("cam-mode").options) o.disabled = s.hdr && !!(modeInfo(o.value) || {}).sensor_crop;
   $("crop-tools").hidden = !s.crop_movable || s.hdr;
   $("crop-fast").checked = s.crop_fast;
+  if (s.orientation != null) $("cam-orient").value = String(s.orientation);
   for (const [id, k] of [["wb-r", "wb_red"], ["wb-b", "wb_blue"]]) {
     $(id).value = s[k]; $(id + "-v").textContent = Number(s[k]).toFixed(1);
   }
@@ -174,6 +175,7 @@ async function camPost(path, body) {
 api("/api/control/status").then(showCamStatus).catch(() => {});
 $("cam-mode").addEventListener("change", () => camPost("mode", { name: $("cam-mode").value }));
 $("crop-center").addEventListener("click", () => camPost("crop", { x: 0, y: 0 }));
+$("cam-orient").addEventListener("change", (e) => camPost("orientation", { orientation: parseInt(e.target.value) }));
 $("crop-fast").addEventListener("change", (e) => camPost("crop_fast", { enabled: e.target.checked }));
 $("hdr").addEventListener("change", (e) => {
   $("cam-mode-info").textContent = "Réouverture de la caméra…";

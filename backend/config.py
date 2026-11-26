@@ -7,6 +7,7 @@ en cours de session (dernier mode utilisé, réglages fins par mode...).
 from __future__ import annotations
 
 import json
+import os
 import logging
 from pathlib import Path
 from typing import Any
@@ -19,7 +20,10 @@ except ImportError:  # pragma: no cover - Python < 3.11
 log = logging.getLogger(__name__)
 
 CONFIG_PATH = Path("/etc/rpicamera3/config.toml")
-STATE_PATH = Path("/var/lib/rpicamera3/state.json")
+# Réglages gardés d'un démarrage à l'autre (orientation…) : dans le dossier
+# de l'utilisateur du service (/var/lib n'est pas accessible en écriture au
+# service utilisateur).
+STATE_PATH = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "rpicamera3" / "state.json"
 
 _DEFAULTS: dict[str, Any] = {
     # 1080p_bin par défaut (pas "native") : à 3856x2180, l'encodage JPEG de

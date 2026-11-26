@@ -59,6 +59,10 @@ class HdrRequest(BaseModel):
     enabled: bool
 
 
+class OrientationRequest(BaseModel):
+    orientation: int = Field(..., ge=0, le=3)   # 0 normale, 1 miroir G-D, 2 miroir H-B, 3 = 180°
+
+
 def _camera_user(request: Request) -> str | None:
     """Qui utilise le flux caméra en ce moment (None = libre)."""
     if _recording_busy(request):
@@ -149,6 +153,17 @@ async def set_crop_fast(body: CropFastRequest, request: Request) -> JSONResponse
         await asyncio.get_event_loop().run_in_executor(None, camera.set_crop_fast, body.enabled)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=422)
+    return JSONResponse(camera.status())
+
+
+@router.post("/orientation")
+async def set_orientation(body: OrientationRequest, request: Request) -> JSONResponse:
+    """Orientation de l'image, faite par le capteur (relance du flux)."""
+    user = _camera_user(request)
+    if user:
+        return JSONResponse({"error": f"caméra utilisée ({user})"}, status_code=409)
+    camera = request.app.state.camera
+    await asyncio.get_event_loop().run_in_executor(None, camera.set_orientation, body.orientation)
     return JSONResponse(camera.status())
 
 
