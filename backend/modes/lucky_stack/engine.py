@@ -89,6 +89,7 @@ class StackResult:
     n_aps: int
     mean_quality: float
     elapsed_ms: float
+    recenter: str = ""          # recentrage utilisé : disque, surface, mixte
 
 
 @dataclass
@@ -120,7 +121,8 @@ class LuckyStackRawEngine:
                  cumulative: bool = False,
                  keep_percent: float = 20.0,
                  max_ap_shift: float = 3.0,
-                 align_enabled: bool = True) -> None:
+                 align_enabled: bool = True,
+                 target: str = "auto") -> None:
         """`bit_depth` + `bl_scale` décrivent la source : notre capteur
         (12 bits, pré-décalé MSB ×16 par picamera2) = valeurs par défaut ;
         un SER externe non décalé = bit_depth réel du fichier + bl_scale=1.0
@@ -132,7 +134,14 @@ class LuckyStackRawEngine:
         égale) ou "halide" — voir align.py.
 
         `cumulative` : `buffer_size` devient la taille d'un lot, dont le pool
-        ne garde que `keep_percent` % (voir flush_batch)."""
+        ne garde que `keep_percent` % (voir flush_batch).
+
+        `target` (recentrage de chaque image avant les AP, comme Multicam) :
+        "disc" = planète entière, barycentre du disque ; "surface" = Lune ou
+        Soleil en gros plan, corrélation de phase avec la référence (la
+        dérive du suivi est rattrapée quelle que soit son amplitude) ;
+        "auto" = barycentre si un disque entier est détecté sur les deux
+        images, sinon corrélation de phase."""
         self.patch_size = patch_size
         self.search_radius = search_radius
         # Écart max (px demi-résolution) d'un vecteur d'AP au déplacement
@@ -140,6 +149,11 @@ class LuckyStackRawEngine:
         # turbulence (0 = pas de rejet)
         self.max_ap_shift = float(max_ap_shift)
         self.align_enabled = bool(align_enabled)   # False : ni AP ni recalage des lots
+        self.target = target if target in ("auto", "disc", "surface") else "auto"
+        self._pc_window: np.ndarray | None = None   # fenêtre de Hann (corrélation de phase)
+        self._pc_ref: np.ndarray | None = None      # référence réduite (corrélation de phase)
+        self._pc_ref_key = -1
+        self._last_recenter = ""
         self.cumulative = bool(cumulative)
         self.keep_percent = float(keep_percent)
         self.batch_size = int(buffer_size)
@@ -302,7 +316,8 @@ class LuckyStackRawEngine:
         elapsed_ms = (time.perf_counter() - t0) * 1000
         log.info("[LuckyStackRaw] %d frames, %d APs, %.0fms", len(entries), n_aps, elapsed_ms)
         return StackResult(rgb=rgb, n_frames=len(entries), n_aps=n_aps,
-                           mean_quality=quality, elapsed_ms=elapsed_ms)
+                           mean_quality=quality, elapsed_ms=elapsed_ms,
+                           recenter=self._last_recenter)
 
     def resize_pool(self, buffer_size: int, keep_percent: float | None = None) -> None:
         """Change la taille du pool en cours de route (élite : N meilleures ;
@@ -362,7 +377,8 @@ class LuckyStackRawEngine:
         log.info("[LuckyStackRaw] lot %d : %d frames, %d APs, %.0fms (cumul %d frames)",
                  self.cum_batches, len(entries), n_aps, elapsed_ms, self.cum_frames)
         return StackResult(rgb=rgb, n_frames=self.cum_frames, n_aps=n_aps,
-                           mean_quality=quality, elapsed_ms=elapsed_ms)
+                           mean_quality=quality, elapsed_ms=elapsed_ms,
+                           recenter=self._last_recenter)
 
     def _reject_false_matches(self, dx: np.ndarray, dy: np.ndarray,
                               quality: np.ndarray) -> np.ndarray:
@@ -408,6 +424,31 @@ class LuckyStackRawEngine:
         acc /= total
         return acc, 0, 1.0
 
+    def _frame_offset(self, ref: _PoolEntry, ref_g1: np.ndarray, entry: _PoolEntry,
+                      g1: np.ndarray) -> tuple[tuple[int, int], str]:
+        """Décalage global prédit de l'image (px demi-résolution, image −
+        référence) et méthode : barycentre du disque ou corrélation de phase."""
+        if self.target != "surface" and ref.center is not None and entry.center is not None:
+            return (int(round(entry.center[0] - ref.center[0])),
+                    int(round(entry.center[1] - ref.center[1]))), "disque"
+        # Surface (ou pas de disque entier) : corrélation de phase sur tout le
+        # plan vert, fenêtrée (Hann) contre les bords. Mesure le décalage de
+        # g1 par rapport à ref_g1, même convention que le barycentre. Faite
+        # sur le plan réduit de moitié (12 ms au lieu de 51 en 1080p sur le
+        # Pi 5) : ±1 px suffit, les AP affinent ensuite dans leur rayon.
+        k = 2 if min(ref_g1.shape) >= 256 else 1
+        if self._pc_ref_key != ref.counter:   # référence réduite, une fois par stack
+            small = ref_g1[::k, ::k] if k == 1 else cv2.resize(ref_g1, None, fx=1 / k, fy=1 / k,
+                                                                interpolation=cv2.INTER_AREA)
+            self._pc_ref = np.ascontiguousarray(small, dtype=np.float32)
+            self._pc_ref_key = ref.counter
+            if self._pc_window is None or self._pc_window.shape != self._pc_ref.shape:
+                self._pc_window = cv2.createHanningWindow(self._pc_ref.shape[::-1], cv2.CV_32F)
+        cur = g1 if k == 1 else cv2.resize(g1, self._pc_ref.shape[::-1], interpolation=cv2.INTER_AREA)
+        (dx, dy), _resp = cv2.phaseCorrelate(self._pc_ref, np.ascontiguousarray(cur, dtype=np.float32),
+                                             self._pc_window)
+        return (int(round(dx * k)), int(round(dy * k))), "surface"
+
     def _stack_entries(self, entries: list[_PoolEntry]) -> tuple[np.ndarray, int, float]:
         """Aligne (AP multi-points) et empile des images du pool. Retourne
         l'accumulateur normalisé : plans Bayer (h2, w2, 4) R/G1/G2/B, ou RGB
@@ -440,6 +481,7 @@ class LuckyStackRawEngine:
         quality_count = 0
         scores = np.array([e.score for e in entries], dtype=np.float32)
         s_max = float(scores.max()) if scores.max() > 1e-10 else 1.0
+        methods: set[str] = set()
 
         for entry, raw_score in zip(entries, scores):
             if entry is ref:
@@ -447,14 +489,13 @@ class LuckyStackRawEngine:
                 dy = np.zeros(n_aps, dtype=np.float32)
                 quality = np.ones(n_aps, dtype=np.float32)
             else:
-                # Recentrage : la dérive du suivi est prédite par le
-                # barycentre du disque, les AP ne cherchent que la turbulence
-                # autour (sinon une dérive > rayon de recherche était perdue).
-                offset = (0, 0)
-                if ref.center is not None and entry.center is not None:
-                    offset = (int(round(entry.center[0] - ref.center[0])),
-                              int(round(entry.center[1] - ref.center[1])))
-                dx, dy, quality = self._align(ref_g1, self._unpack(entry.g1_q), ap_x, ap_y,
+                # Recentrage : la dérive du suivi est prédite (barycentre du
+                # disque ou corrélation de phase), les AP ne cherchent que la
+                # turbulence autour (sinon une dérive > rayon était perdue).
+                g1 = self._unpack(entry.g1_q)
+                offset, how = self._frame_offset(ref, ref_g1, entry, g1)
+                methods.add(how)
+                dx, dy, quality = self._align(ref_g1, g1, ap_x, ap_y,
                                                self.patch_size, self.search_radius, offset)
                 quality = self._reject_false_matches(dx, dy, quality)
 
@@ -490,4 +531,5 @@ class LuckyStackRawEngine:
             quality_count += 1
 
         acc /= total_weight
+        self._last_recenter = "mixte" if len(methods) > 1 else next(iter(methods), "")
         return acc, n_aps, quality_sum / max(quality_count, 1)

@@ -49,9 +49,15 @@ async def finder_frame(request: Request) -> Response:
     Le navigateur poll cette route (le polling côté client évite un proxy de
     flux MJPEG et ses soucis cross-origin)."""
     base = _base_url(request)
-    if base is None:
-        return Response(status_code=503, content=b"MiniCam non configure")
     frame_path = request.app.state.minicam_frame_path or "/preview_frame.jpg"
+    if base is None:
+        # pas d'adresse : chercheur = caméra guide derrière le M8S (Polar)
+        import asyncio
+
+        from backend.api.routes_m8s import guide_cam_base_sync
+        base, frame_path = await asyncio.to_thread(guide_cam_base_sync, request.app), "/preview_frame.jpg"
+        if base is None:
+            return Response(status_code=503, content=b"MiniCam non configure, M8S injoignable")
     try:
         with urllib.request.urlopen(base + frame_path, timeout=_TIMEOUT) as resp:
             data = resp.read()

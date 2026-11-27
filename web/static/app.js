@@ -568,11 +568,18 @@ lkMethodVis();
 // Alignement coupé : ses réglages ne servent plus
 const alignVis = (sel, off, ids) => { const f = () => ids.forEach((i) => { $(i).disabled = $(sel).value === off; });
   $(sel).addEventListener("change", f); f(); };
-alignVis("lk-align", "off", ["lk-ps", "lk-sr"]);
+alignVis("lk-align", "off", ["lk-ps", "lk-sr", "lk-target"]);
+// Cible (recentrage) : gardée par le navigateur, appliquée aussi en live
+try { const t = localStorage.getItem("lucky.target"); if (["auto", "disc", "surface"].includes(t)) $("lk-target").value = t; } catch (e) {}
+$("lk-target").addEventListener("change", () => {
+  try { localStorage.setItem("lucky.target", $("lk-target").value); } catch (e) {}
+  api("/api/lucky/target", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ target: $("lk-target").value }) });
+});
 alignVis("ls-align", "none", ["ls-stars", "ls-sigma"]);
 alignVis("gx-align", "none", ["gx-stars", "gx-sigma"]);
 function luckyParams() {
-  return { align: $("lk-align").value === "on",
+  return { align: $("lk-align").value === "on", target: $("lk-target").value,
            buffer_size: parseInt($("lk-buffer").value), search_radius: parseInt($("lk-sr").value),
            patch_size: parseInt($("lk-ps").value),
            cumulative: lkCumul(), keep_percent: parseFloat($("lk-keep").value) };
@@ -673,7 +680,8 @@ async function luckyRefresh() {
                                    : ` · pool ${s.pool}/${pc.capacity}`;
       if (pc.memory_capped) txt += ` ⚠ limité à ${pc.capacity} (mémoire)`;
     }
-    if (s.last) txt += ` · dernier: ${s.last.n_frames}f ${s.last.n_aps}AP q=${s.last.mean_quality} ${s.last.elapsed_ms}ms`;
+    if (s.last) txt += ` · dernier: ${s.last.n_frames}f ${s.last.n_aps}AP q=${s.last.mean_quality} ${s.last.elapsed_ms}ms` +
+      (s.last.recenter ? ` · recentrage ${s.last.recenter}` : "");
     $("lk-status").textContent = txt;
     if (p.stacks > 0) $("lucky-stack").src = "/api/lucky/stack.jpg?t=" + Date.now();
   } catch (e) {}
@@ -839,9 +847,18 @@ async function jskRefresh() {
       (p.ms != null ? ` · ${p.ms} ms/image` : "") + (s.out ? ` → ${s.out}` : "");
     $("jsk-live").textContent = s.mode === "live" && s.recording ? "⏸ Arrêter l'enregistrement" : "⏺ Enregistrer";
     if (jskBits() !== jskShownBits) jskShowWeights();   // 12 / 16 bits (ClearHDR, SER)
-    if (p.frames > 0) $("jsk-image").src = "/api/jsk/image.jpg?t=" + Date.now();
+    // Image suivante seulement quand la précédente est arrivée : sur un Wi-Fi
+    // lent (2,4 GHz), une image pleine résolution (plusieurs Mo) met plus que
+    // l'intervalle à venir, et la remplacer en cours l'annulerait — plus rien
+    // ne s'afficherait. Garde-fou de 30 s si un chargement se perd.
+    if (p.frames > 0 && (!jskImgSince || Date.now() - jskImgSince > 30000)) {
+      jskImgSince = Date.now();
+      $("jsk-image").src = "/api/jsk/image.jpg?t=" + jskImgSince;
+    }
   } catch (e) {}
 }
+let jskImgSince = 0;   // début du chargement en cours de l'image JSK (0 = aucun)
+for (const ev of ["load", "error"]) $("jsk-image").addEventListener(ev, () => { jskImgSince = 0; });
 setInterval(jskRefresh, 1500);
 
 // ── Galaxy (filtre de structure, fonctionnel) ──────────────────────────
@@ -1136,7 +1153,8 @@ $("cl-exp").addEventListener("input", (e) => {
 // ── Mise en station (table équatoriale) ────────────────────────────────
 let paState = null;
 let paImgTimer = null;
-const paPhase = (p) => (p === "verify" ? "capturing" : p.startsWith("live") ? "live" : p);
+// idle : état au démarrage du serveur, avant tout cycle → étape Réglages
+const paPhase = (p) => (p === "verify" ? "capturing" : p.startsWith("live") ? "live" : p === "idle" ? "setup" : p);
 const paCls = (am) => (Math.abs(am) < 5 ? "pa-ok" : Math.abs(am) < 15 ? "pa-warn" : "pa-bad");
 const paFmt = (am) => {
   const a = Math.abs(am), sg = am >= 0 ? "+" : "−";
@@ -1166,6 +1184,21 @@ function paFillSettings(st) {
   document.querySelectorAll("#pa-n .btn").forEach((b) => b.classList.toggle("on", +b.dataset.n === st.n_captures));
   $("pa-n-note").textContent = st.n_captures === 3 ? "Mode rapide — solution exacte 3 points"
     : `Mode précision — ajustement moindres carrés sur ${st.n_captures} poses`;
+  const mount = st.support === "mount";
+  $("pa-support").value = st.support || "table";
+  $("pa-mount-opts").hidden = !mount;
+  $("pa-travel").value = st.mount_travel_deg; $("pa-dir").value = st.mount_dir; $("pa-auto").checked = !!st.mount_auto;
+  const step = ((mount ? st.mount_travel_deg : 14) / Math.max(1, st.n_captures - 1)).toFixed(1);
+  $("pa-instr").innerHTML = (mount ? [
+    "Pointez une étoile brillante près du méridien et de l'équateur céleste, contrepoids en bas.",
+    "Bloquez l'axe de déclinaison : seul l'axe AD tourne pendant le cycle.",
+    st.mount_auto ? `Commencer : le M8S tourne l'axe AD de ${step}° ${st.mount_dir === "e" ? "vers l'Est" : "vers l'Ouest"} entre les poses (STOP dans Guidage, ou Annuler).`
+      : `Commencer, puis tournez l'axe AD d'environ ${step}° entre les poses (raquette de la vue Guidage).`,
+  ] : [
+    "Pointez une étoile brillante près du méridien et de l'équateur céleste.",
+    "Bloquez le tube : il ne doit plus bouger pendant tout le cycle.",
+    "Ramenez la table en début de course, puis Commencer.",
+  ]).map((t) => `<li>${t}</li>`).join("");
 }
 function paSettingsBody() {
   const pre = $("pa-source").value === "camera" ? "camera" : "minicam";
@@ -1175,6 +1208,19 @@ function paSettingsBody() {
 }
 ["pa-lat", "pa-lon", "pa-focal", "pa-pixel", "pa-stars"].forEach((id) =>
   $(id).addEventListener("change", async () => { const r = await polarPost("settings", paSettingsBody()); if (r.settings) paFillSettings(r.settings); }));
+$("pa-support").addEventListener("change", async () => {
+  const r = await polarPost("settings", { support: $("pa-support").value }); if (r.settings) paFillSettings(r.settings);
+});
+$("pa-travel").addEventListener("change", async () => {
+  const r = await polarPost("settings", { mount_travel_deg: parseFloat($("pa-travel").value) }); if (r.settings) paFillSettings(r.settings);
+});
+$("pa-dir").addEventListener("change", async () => {
+  const r = await polarPost("settings", { mount_dir: $("pa-dir").value }); if (r.settings) paFillSettings(r.settings);
+});
+$("pa-auto").addEventListener("change", async () => {
+  const r = await polarPost("settings", { mount_auto: $("pa-auto").checked }); if (r.settings) paFillSettings(r.settings);
+});
+$("pa-resume").addEventListener("click", () => polarPost("auto").then(polarRefresh));
 $("pa-source").addEventListener("change", async () => {
   const r = await polarPost("settings", { source: $("pa-source").value });
   if (r.settings) paFillSettings(r.settings);
@@ -1270,8 +1316,15 @@ function polarRender(s) {
     const verb = s.is_verify ? "Vérification" : "Pose";
     $("pa-cap-title").textContent = `${verb} ${Math.min(s.done + 1, s.n_captures)} / ${s.n_captures}`;
     $("pa-cap-bar").style.width = `${(100 * s.done) / s.n_captures}%`;
-    $("pa-cap-instr").textContent = s.done === 0 ? "Table en début de course, tube bloqué."
+    const a = s.auto || {}, mount = s.support === "mount";
+    $("pa-cap-instr").textContent = a.enabled
+      ? (a.stage === "rotation" ? `Rotation de l'axe AD par le M8S : ${a.progress_deg.toFixed(1)}° / ${s.step_deg}°`
+        : a.running ? "Pose et résolution…" : "Cycle automatique arrêté : Reprendre, ou Annuler.")
+      : mount ? (s.done === 0 ? "Axe de déclinaison bloqué, capturez." : `Tournez l'axe AD d'environ ${s.step_deg}° (raquette de la vue Guidage) puis capturez.`)
+      : s.done === 0 ? "Table en début de course, tube bloqué."
       : `Faites tourner la table d'environ ${s.step_deg}° puis capturez.`;
+    $("pa-capture").hidden = !!a.enabled;
+    $("pa-resume").hidden = !(a.enabled && !a.running && !s.solving);
     $("pa-cap-solve").textContent = s.solving ? "Résolution ASTAP en cours…"
       : s.error ? "⚠ " + s.error
       : s.last_solve && s.last_solve.success ? `Dernière résolution en ${s.last_solve.elapsed_s.toFixed(1)} s (champ ${s.last_solve.field_w_deg.toFixed(2)}°)` : "";
@@ -1338,6 +1391,15 @@ async function networkRefresh(fill) {
         n.known.map((k) => `<option>${k}</option>`).join("");
       sel.value = cur;
     }
+    const mc = n.multicam || {};
+    $("net-mc").textContent = !mc.installed ? "Non installé (voir deploy/README.md)"
+      : !mc.present ? "Clé Wi-Fi USB absente"
+      : mc.active ? (mc.m8s ? "Actif — M8S connecté" : "Actif — M8S pas encore connecté") +
+                    (mc.clients.length ? ` · ${mc.clients.length} appareil(s)` : "")
+      : "Arrêté";
+    $("net-mc-btn").textContent = mc.active ? "Arrêter MULTICAM" : "Activer MULTICAM";
+    $("net-mc-btn").disabled = !mc.installed || (!mc.active && (!mc.present || n.mode === "hotspot"));
+    $("net-mc-btn").dataset.on = mc.active ? "" : "1";
     const ls = n.last_switch;
     if (ls && ls.mode && !$("net-status").dataset.pending)
       $("net-status").textContent = `Dernière bascule (${ls.mode}) : ${ls.ok ? "réussie" : "échec — " + ls.detail} en ${ls.seconds} s`;
@@ -1356,6 +1418,15 @@ async function networkSwitch(mode) {
   setTimeout(() => { delete $("net-status").dataset.pending; }, 15000);
 }
 $("net-hotspot").addEventListener("click", () => networkSwitch("hotspot"));
+$("net-mc-btn").addEventListener("click", async () => {
+  const on = !!$("net-mc-btn").dataset.on;
+  $("net-mc-btn").disabled = true;
+  const r = await api("/api/network/multicam", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on }),
+  });
+  $("net-status").textContent = r.error ? "⚠ " + r.error : r.hint;
+  networkRefresh(false);
+});
 $("net-client").addEventListener("click", () => networkSwitch("client"));
 $("net-profile").addEventListener("change", () => networkRefresh(false));
 document.querySelectorAll('input[name="net-band"]').forEach((r) => r.addEventListener("change", () => networkRefresh(false)));

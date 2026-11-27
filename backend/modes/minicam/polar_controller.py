@@ -1,4 +1,5 @@
-"""Contrôleur de mise en station d'une table équatoriale (Polar Align).
+"""Contrôleur de mise en station d'une table équatoriale ou d'une monture
+équatoriale (Polar Align).
 
 Seule fonction « MiniCam » portée nativement (ni le MiniCam ni la M8S ne
 mesurent l'axe polaire physique). Déroulé, comme dans Rpicamera2 :
@@ -12,6 +13,13 @@ mesurent l'axe polaire physique). Déroulé, comme dans Rpicamera2 :
   4. LIVE       : réglage des pieds en direct via l'IMU du MiniCam (écart à
                   l'orientation cible calculée depuis la dernière pose).
   5. VERIFY     : nouveau cycle de poses pour vérifier.
+
+Support : table (course ~14°, déplacée à la main) ou monture équatoriale
+(axe AD tourné de l'amplitude réglée, 30° par défaut : plus d'amplitude,
+meilleure précision). Le calcul est le même : l'axe AD est l'axe du cercle
+décrit. Monture + « rotation automatique » : le cycle s'enchaîne seul,
+l'axe AD étant tourné par le M8S entre les poses (ra_rotator, raquette du
+M8S en boucle fermée sur l'AD lue sur la monture, déclinaison inchangée).
 
 Images : MiniCam (champ large, défaut) ou preview de la caméra principale.
 Horloge : le calcul dépend de l'heure UTC (temps sidéral) ; sans NTP sur le
@@ -49,12 +57,16 @@ DEFAULT_SETTINGS = {
     "n_captures": 3,
     "minicam_focal_mm": 176.0, "minicam_pixel_um": 2.9, "minicam_max_stars": 50,
     "camera_focal_mm": 1200.0, "camera_pixel_um": 2.9, "camera_max_stars": 500,
+    "support": "table",                 # table | mount (monture équatoriale)
+    "mount_travel_deg": 30.0,           # monture : rotation AD totale du cycle
+    "mount_dir": "w",                   # monture : sens de rotation AD (w | e)
+    "mount_auto": True,                 # monture : rotation par le M8S entre les poses
 }
 
 
 class PolarController:
     def __init__(self, settings_path: Path, minicam_url_getter=None,
-                 preview_getter=None, camera_binned_getter=None):
+                 preview_getter=None, camera_binned_getter=None, ra_rotator=None):
         self._settings_path = Path(settings_path)
         self.settings = dict(DEFAULT_SETTINGS)
         self._load()
@@ -70,6 +82,12 @@ class PolarController:
         self.last_solve: dict | None = None
         self.clock_offset_s = 0.0      # heure navigateur − heure système
         self._imu: IMUClient | None = None
+        self._ra_rotator = ra_rotator   # (deg, sens, abort, progress) → ° parcourus
+        self._abort = threading.Event()
+        self._auto_thread: threading.Thread | None = None
+        self.auto_stage = ""           # "" | rotation | pose
+        self.auto_progress = 0.0       # ° de rotation faits (étape en cours)
+        self._need_rotate = False      # une pose réussie attend sa rotation
 
     # ── Réglages (persistés) ─────────────────────────────────────────────
     def _load(self) -> None:
@@ -100,6 +118,24 @@ class PolarController:
     def now_utc(self) -> datetime:
         return datetime.now(timezone.utc) + timedelta(seconds=self.clock_offset_s)
 
+    # ── Support ──────────────────────────────────────────────────────────
+    @property
+    def is_mount(self) -> bool:
+        return self.settings.get("support") == "mount"
+
+    def travel_deg(self) -> float:
+        return float(self.settings["mount_travel_deg"]) if self.is_mount else TABLE_TRAVEL_DEG
+
+    def step_deg(self) -> float:
+        return self.travel_deg() / max(1, self.state.n_captures - 1)
+
+    def auto_enabled(self) -> bool:
+        return self.is_mount and bool(self.settings.get("mount_auto")) and self._ra_rotator is not None
+
+    @property
+    def auto_running(self) -> bool:
+        return self._auto_thread is not None and self._auto_thread.is_alive()
+
     # ── IMU ──────────────────────────────────────────────────────────────
     def _imu_host(self) -> str | None:
         src = self._minicam_url_getter() if self._minicam_url_getter else None
@@ -125,15 +161,60 @@ class PolarController:
 
     # ── Cycle ────────────────────────────────────────────────────────────
     def start_cycle(self, verify: bool = False) -> None:
+        if self.auto_running or self.solving:
+            raise RuntimeError("cycle en cours : Annuler d'abord")
         with self._lock:
             self.state.reset_cycle()
             self.state.n_captures = int(self.settings["n_captures"])
             self.state.is_verify = verify
             self.state.phase = Phase.VERIFY if verify else Phase.CAPTURING
             self.error = ""
+        self._need_rotate = False
         self._ensure_imu()
+        if self.auto_enabled():
+            self.resume_auto()
+
+    def resume_auto(self) -> None:
+        """Monture : enchaîne seul rotation AD → pose jusqu'à la fin du cycle
+        (aussi pour reprendre après une pose non résolue)."""
+        if not self.auto_enabled():
+            raise RuntimeError("rotation automatique indisponible (support monture + M8S)")
+        if self.state.phase not in (Phase.CAPTURING, Phase.VERIFY):
+            raise RuntimeError("pas de cycle de poses en cours")
+        if self.auto_running or self.solving:
+            raise RuntimeError("déjà en cours")
+        self._abort.clear()
+        self.error = ""
+        self._auto_thread = threading.Thread(target=self._auto_worker, daemon=True, name="polar-auto")
+        self._auto_thread.start()
+
+    def _auto_worker(self) -> None:
+        try:
+            while self.state.phase in (Phase.CAPTURING, Phase.VERIFY) and not self._abort.is_set():
+                if self._need_rotate:
+                    self.auto_stage, self.auto_progress = "rotation", 0.0
+                    s = self.settings
+                    self._ra_rotator(self.step_deg(), s["mount_dir"], self._abort,
+                                     lambda d: setattr(self, "auto_progress", d))
+                    self._need_rotate = False
+                if self._abort.is_set():
+                    break
+                self.auto_stage = "pose"
+                self.error = ""
+                self.solving = True
+                self._capture_worker()        # remet solving à False
+                if self.error:
+                    break                    # pose non résolue : « Reprendre » la refait
+        except Exception as exc:
+            if not self._abort.is_set():
+                log.exception("Cycle automatique de mise en station en échec")
+                self.error = str(exc)
+        finally:
+            self.auto_stage, self.auto_progress = "", 0.0
 
     def cancel(self) -> None:
+        self._abort.set()
+        self._need_rotate = False
         with self._lock:
             self.state.reset_cycle()
             self.state.phase = Phase.SETUP
@@ -152,6 +233,8 @@ class PolarController:
             raise RuntimeError("résolution déjà en cours")
         if self.state.phase not in (Phase.CAPTURING, Phase.VERIFY):
             raise RuntimeError("pas de cycle de poses en cours")
+        if self.auto_running:
+            raise RuntimeError("cycle automatique en cours")
         self.solving = True
         self.error = ""
         self._thread = threading.Thread(target=self._capture_worker, daemon=True, name="polar-solve")
@@ -202,7 +285,7 @@ class PolarController:
         prev = self.state.captures[-1] if self.state.captures else None
         if prev is not None:
             return solver.solve(img, focal, hint_ra=prev.ra_deg, hint_dec=prev.dec_deg,
-                                hint_radius_deg=TABLE_TRAVEL_DEG + 6.0)
+                                hint_radius_deg=self.travel_deg() + 6.0)
         return solver.solve(img, focal)
 
     def _capture_worker(self) -> None:
@@ -213,7 +296,10 @@ class PolarController:
             if not res.success:
                 self.error = res.error or "résolution échouée"
                 return
+            if self.state.phase not in (Phase.CAPTURING, Phase.VERIFY):
+                return                       # cycle annulé pendant la résolution
             self.add_solved(res.ra_deg, res.dec_deg)
+            self._need_rotate = True
         except Exception as exc:
             log.exception("Pose de mise en station en échec")
             self.error = str(exc)
@@ -248,11 +334,13 @@ class PolarController:
             self._imu.stop()
 
     # ── État pour l'UI ───────────────────────────────────────────────────
-    @staticmethod
-    def _result_dict(r) -> dict:
+    def _result_dict(self, r) -> dict:
         d = asdict(r)
         d["timestamp"] = r.timestamp.isoformat()
         d["alt_hint"], d["az_hint"] = direction_hint(r.delta_az_arcmin, r.delta_alt_arcmin)
+        if self.is_mount:   # vis de réglage de la monture plutôt que pieds de la table
+            d["alt_hint"] = ("↓ Baisser l'axe polaire" if r.delta_alt_arcmin > 0 else "↑ Lever l'axe polaire") + " (vis de hauteur)"
+            d["az_hint"] = ("← Tourner l'axe vers l'Ouest" if r.delta_az_arcmin > 0 else "→ Tourner l'axe vers l'Est") + " (vis d'azimut)"
         return d
 
     def status(self) -> dict:
@@ -266,7 +354,7 @@ class PolarController:
                     "delta_az_arcmin": round(dev.delta_az_arcmin, 2)}
         _, polaris_dec = polaris_position(now)
         done = len(st.captures)
-        step = TABLE_TRAVEL_DEG / max(1, st.n_captures - 1)
+        step = self.step_deg()
         focal, pixel, _ = self._optics()
         return {
             "phase": st.phase.name.lower(), "is_verify": st.is_verify,
@@ -275,6 +363,9 @@ class PolarController:
                           "t": c.timestamp_utc.isoformat(), "imu": c.imu_state is not None}
                          for c in st.captures],
             "solving": self.solving, "error": self.error, "last_solve": self.last_solve,
+            "support": "mount" if self.is_mount else "table", "travel_deg": round(self.travel_deg(), 1),
+            "auto": {"enabled": self.auto_enabled(), "running": self.auto_running,
+                     "stage": self.auto_stage, "progress_deg": round(self.auto_progress, 1)},
             "result": None if st.result is None else self._result_dict(st.result),
             "history": [self._result_dict(r) for r in st.history[:-1]],
             "imu": {"configured": self._imu_host() is not None,

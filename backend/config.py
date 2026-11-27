@@ -55,10 +55,18 @@ _DEFAULTS: dict[str, Any] = {
     #    Minicam est sur un lien USB 192.168.7.3 non routable, seule la M8S est
     #    sur le LAN) : address = IP:port de la M8S, frame_path =
     #    "/guide/preview.jpg" (disponible pendant une session de guidage).
-    # address vide = pas de finder MiniCam. ui_url : UI complète du MiniCam
+    # address vide = chercheur = caméra guide derrière le M8S ([m8s] address,
+    # port 8000 du M8S → Minicam en USB : images et IMU) pour Polar ; l'onglet
+    # MiniCam reste masqué. ui_url : UI complète du MiniCam
     # (son AP WiFi), pour le bouton d'accès.
     "minicam": {"address": "", "frame_path": "/preview_frame.jpg",
                 "ui_url": "http://192.168.4.1/"},
+    # API du M8S (m8s-ctrl), relayée sous /m8s/ pour la page Guidage
+    # (monture, suivi, catalogue GoTo…). Adresses essayées dans l'ordre, la
+    # dernière qui a répondu est gardée : 192.168.4.2 = client Wi-Fi du point
+    # d'accès MULTICAM (comme avec la Multicam A7S) ; 192.168.1.56 = réseau de
+    # la maison par CPL (bail DHCP de la Livebox).
+    "m8s": {"address": ["192.168.4.2:8080", "192.168.1.56:8080"]},
 }
 
 

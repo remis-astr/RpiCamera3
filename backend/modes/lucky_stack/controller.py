@@ -43,7 +43,7 @@ class LuckyStackController:
         self.storage = storage
         self._engine_kwargs = dict(bit_depth=bit_depth, bl_scale=bl_scale,
                                    search_radius=search_radius, buffer_size=buffer_size,
-                                   cumulative=False, keep_percent=20.0)
+                                   cumulative=False, keep_percent=20.0, target="auto")
         self.engine = LuckyStackRawEngine(**self._engine_kwargs)
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
@@ -229,6 +229,13 @@ class LuckyStackController:
         self.engine.resize_pool(buffer_size, keep_percent)
         return self._pool_status()
 
+    def set_target(self, target: str) -> str:
+        """Cible (recentrage) : auto, disc (planète entière) ou surface (Lune,
+        Soleil en gros plan) ; s'applique dès le stack suivant, aussi en live."""
+        self._engine_kwargs["target"] = target
+        self.engine.target = target
+        return target
+
     def _pool_status(self) -> dict:
         e = self.engine
         return {"method": "cumul" if e.cumulative else "elite", "capacity": e.buffer_size,
@@ -334,7 +341,9 @@ class LuckyStackController:
             "last": None if r is None else {
                 "n_frames": r.n_frames, "n_aps": r.n_aps,
                 "mean_quality": round(r.mean_quality, 3), "elapsed_ms": round(r.elapsed_ms),
+                "recenter": r.recenter,
             },
+            "target": self.engine.target,
             "wavelets": self.wavelets, "wavelet_denoise": self.wavelet_denoise,
             "stretch": self.stretch.as_dict(),
             "color": self._color_status(),

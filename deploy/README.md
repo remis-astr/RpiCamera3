@@ -64,6 +64,37 @@ sudo systemctl enable --now rpicamera3-net-init rpicamera3-api
 sudo nmcli connection reload
 ```
 
+### MULTICAM : point d'accès pour la monture M8S (clé Wi-Fi USB)
+
+Le M8S rejoint le Wi-Fi `MULTICAM` de la Multicam A7S (192.168.4.2 fixe). Le
+Pi le sert à l'identique (hostapd, 5 GHz canal 149 80 MHz, DHCP
+192.168.4.10-100, Pi en 192.168.4.1) sur une **clé Wi-Fi USB MediaTek
+MT7921AU** (`wlan1`, pilote `mt7921u` du noyau) : le M8S (BCM4335, firmware
+2013) refuse le point d'accès de la puce Wi-Fi du Pi (ASSOC-REJECT status 16
+sur les canaux 36, 44, 149 et en 2,4 GHz, testé le 27/11/2026). `wlan0` reste
+au Wi-Fi maison. Démarré à la demande depuis la vue 📶 (« Activer
+MULTICAM »), jamais au démarrage.
+
+- **Jamais en même temps que la Multicam A7S** allumée en point d'accès :
+  même nom de réseau, même adresse 192.168.4.1.
+- **Un seul point d'accès du Pi à la fois** : Rpicamera3AP prend aussi
+  192.168.4.1 (l'API refuse l'un tant que l'autre est actif).
+- Le mot de passe est celui de l'A7S, dans `/etc/rpicamera3/multicam-ap.conf`
+  (root, 600), **jamais dans ce dépôt**.
+
+```bash
+sudo apt install hostapd && sudo systemctl mask hostapd   # service Debian inutilisé
+sudo install -d /etc/rpicamera3
+sudo install -m 600 deploy/etc/rpicamera3/multicam-ap.conf.example /etc/rpicamera3/multicam-ap.conf
+sudo nano /etc/rpicamera3/multicam-ap.conf     # wpa_passphrase = clé de l'A7S
+sudo cp deploy/etc/NetworkManager/conf.d/90-rpicamera3-multicam.conf /etc/NetworkManager/conf.d/
+sudo cp deploy/etc/systemd/system/rpicamera3-multicam-{ap,dhcp}.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo nmcli general reload conf
+```
+
+Mesuré (27/11/2026, M8S à 3 m) : M8S associé en 5 s, 80 MHz VHT-MCS 9
+(390 Mbit/s), signal −38 dBm.
+
 ### Démarrage auto sur l'écran local (backend + UI kiosk)
 
 Service utilisateur (session graphique), à la place de `rpicamera3-api` :

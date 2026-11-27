@@ -12,6 +12,16 @@ démarrage, seulement par POST /api/network/mode.
 
 Basculer wlan0 coupe les clients qui passent par lui : la réponse HTTP part
 d'abord, la bascule a lieu ~1 s après (thread). eth0 n'est jamais touché.
+
+**MULTICAM** (monture M8S) : point d'accès de la Multicam A7S (même nom, même
+clé, 5 GHz canal 149, DHCP 192.168.4.10-100, M8S en 192.168.4.2), servi par
+hostapd sur une clé Wi-Fi USB (wlan1, MT7921AU) : le M8S (BCM4335, firmware
+2013) refuse le point d'accès de la puce du Pi (ASSOC-REJECT status 16 sur 36,
+44, 149 et 2,4 GHz, 27/11/2026) mais accepte l'A7S et cette clé. wlan0 reste
+au Wi-Fi maison. Services rpicamera3-multicam-ap/-dhcp (deploy/), démarrés à
+la demande par POST /api/network/multicam. Rpicamera3AP et MULTICAM prennent
+tous deux 192.168.4.1 : un seul à la fois. Ne jamais allumer en même temps
+MULTICAM sur l'A7S et sur le Pi (même nom de réseau, même adresse).
 """
 from __future__ import annotations
 
@@ -20,6 +30,7 @@ import re
 import subprocess
 import threading
 import time
+from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Request
@@ -35,6 +46,9 @@ AP_PROFILE = "Rpicamera3AP"
 # plus compatible ; l'automatique choisissait le 13, ignoré par certains
 # appareils — et nmcli refuse « 0 » en changeant de bande).
 BANDS = {"bg": {"label": "2,4 GHz", "channel": 6}, "a": {"label": "5 GHz", "channel": 36}}
+MC_IFACE = "wlan1"
+MC_UNIT = "rpicamera3-multicam-ap.service"
+MC_M8S_IP = "192.168.4.2"
 _switch_lock = threading.Lock()
 _last_switch: dict = {}
 
@@ -68,14 +82,24 @@ def _wifi_profiles() -> list[dict]:
     return out
 
 
-def _ap_clients() -> list[str]:
-    """Voisins joignables sur wlan0 (appareils connectés au point d'accès)."""
+def _ap_clients(dev: str = "wlan0") -> list[str]:
+    """Voisins joignables sur dev (appareils connectés au point d'accès)."""
     ips = []
-    for line in _run("ip", "neigh", "show", "dev", "wlan0").stdout.splitlines():
+    for line in _run("ip", "neigh", "show", "dev", dev).stdout.splitlines():
         f = line.split()
         if f and f[-1] not in ("FAILED", "INCOMPLETE"):
             ips.append(f[0])
     return ips
+
+
+def multicam_status() -> dict:
+    """Point d'accès MULTICAM (clé USB) : présent, installé, actif, clients."""
+    present = Path(f"/sys/class/net/{MC_IFACE}").exists()
+    installed = Path(f"/etc/systemd/system/{MC_UNIT}").is_file()
+    active = installed and _run("systemctl", "is-active", MC_UNIT).stdout.strip() in ("active", "activating")
+    clients = _ap_clients(MC_IFACE) if active else []
+    return {"present": present, "installed": installed, "active": active,
+            "clients": clients, "m8s": MC_M8S_IP in clients}
 
 
 def network_status() -> dict:
@@ -95,6 +119,7 @@ def network_status() -> dict:
                                             "channel": ap["channel"]},
         "known": [p["name"] for p in profiles if p["mode"] != "ap"],
         "last_switch": dict(_last_switch),
+        "multicam": multicam_status(),
     }
 
 
@@ -201,6 +226,9 @@ async def set_mode(body: ModeBody, request: Request) -> JSONResponse:
     st = network_status()
     if body.mode == "hotspot" and st["hotspot"] is None:
         return JSONResponse({"error": "profil Rpicamera3AP absent : lancer rpicamera3-net-init"}, status_code=409)
+    if body.mode == "hotspot" and st["multicam"]["active"]:
+        return JSONResponse({"error": "MULTICAM actif (même adresse 192.168.4.1) : l'arrêter d'abord"},
+                            status_code=409)
     if body.profile and body.profile not in st["known"]:
         return JSONResponse({"error": f"profil Wi-Fi inconnu : {body.profile}"}, status_code=404)
     if _switch_lock.locked():
@@ -213,3 +241,34 @@ async def set_mode(body: ModeBody, request: Request) -> JSONResponse:
             if body.mode == "hotspot" else
             "Retour au Wi-Fi connu ; l'interface reste joignable par l'Ethernet et l'écran local")
     return JSONResponse({"switching": body.mode, "hint": hint})
+
+
+class MulticamBody(BaseModel):
+    on: bool
+
+
+@router.post("/multicam")
+async def set_multicam(body: MulticamBody) -> JSONResponse:
+    """Démarre / arrête le point d'accès MULTICAM (clé USB). wlan0 n'est pas
+    touché : la réponse part normalement."""
+    import asyncio
+
+    from backend.api import routes_m8s
+
+    mc = multicam_status()
+    if body.on:
+        if not mc["installed"]:
+            return JSONResponse({"error": "MULTICAM non installé (voir deploy/README.md)"}, status_code=409)
+        if not mc["present"]:
+            return JSONResponse({"error": f"clé Wi-Fi USB absente ({MC_IFACE})"}, status_code=409)
+        if network_status()["mode"] == "hotspot":
+            return JSONResponse({"error": "point d'accès Rpicamera3 actif (même adresse 192.168.4.1) : "
+                                          "revenir d'abord au Wi-Fi"}, status_code=409)
+    r = await asyncio.to_thread(_run, "sudo", "-n", "systemctl", "start" if body.on else "stop", MC_UNIT,
+                                timeout=30.0)
+    if r.returncode != 0:
+        return JSONResponse({"error": (r.stderr or r.stdout).strip()[:300]}, status_code=500)
+    routes_m8s.reset_address()   # page Monture : rechercher le M8S (Wi-Fi d'abord) à la prochaine requête
+    return JSONResponse({"multicam": body.on,
+                         "hint": "MULTICAM actif : le M8S s'y connecte en une minute environ"
+                                 if body.on else "MULTICAM arrêté"})

@@ -26,6 +26,18 @@ _CLOCK_SKEW_TOLERANCE_S = 5.0
 # Heure reçue d'un navigateur depuis le démarrage (pas de RTC fiable ni de
 # NTP sur le terrain : chaque page Multicam envoie l'heure du navigateur).
 _client_synced = False
+# Heure reçue d'un navigateur d'un AUTRE appareil (téléphone, PC) : celle de
+# l'écran du Pi n'est que l'horloge du Pi relue. Seule celle-là (ou NTP) est
+# transmise au M8S par backend/api/routes_m8s.py.
+_remote_synced = False
+
+
+def clock_trusted() -> bool:
+    """Heure du Pi sûre : NTP, ou donnée par le navigateur d'un autre appareil."""
+    if _remote_synced:
+        return True
+    return subprocess.run(["timedatectl", "show", "-p", "NTPSynchronized", "--value"],
+                          capture_output=True, text=True).stdout.strip() == "yes"
 
 
 def _health() -> dict[str, Any]:
@@ -132,10 +144,10 @@ class _TimeBody(BaseModel):
 
 
 @router.post("/system/time")
-async def system_time_set(body: _TimeBody) -> JSONResponse:
+async def system_time_set(body: _TimeBody, request: Request) -> JSONResponse:
     """Met l'horloge du Pi à l'heure du navigateur si l'écart dépasse 5 s
     (comme Multicam : pas d'Internet au jardin)."""
-    global _client_synced
+    global _client_synced, _remote_synced
     client_s = body.epoch_ms / 1000
     if abs(client_s - time.time()) <= _CLOCK_SKEW_TOLERANCE_S:
         resp = {"ok": True, "action": "unchanged"}
@@ -147,4 +159,6 @@ async def system_time_set(body: _TimeBody) -> JSONResponse:
         log.info("Horloge système réglée sur le navigateur : epoch %.3f", client_s)
         resp = {"ok": True, "action": "set", "epoch_ms": round(time.time() * 1000)}
     _client_synced = True
+    if request.client and request.client.host not in ("127.0.0.1", "::1"):
+        _remote_synced = True
     return JSONResponse(resp)

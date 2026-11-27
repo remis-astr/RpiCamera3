@@ -1,0 +1,19 @@
+# Point d'accès MULTICAM pour le M8S, sur la clé Wi-Fi USB (wlan1, MT7921AU),
+# repris de l'A7S (Multicam-A7S/network/multicam-ap/multicam-ap.service).
+# Démarré à la demande depuis la vue 📶 (POST /api/network/multicam), jamais
+# au démarrage. wlan0 (Wi-Fi intégré) reste au Wi-Fi maison : la puce du Pi
+# en point d'accès est refusée par le M8S (status 16, tous canaux, 27/11/2026).
+[Unit]
+Description=MULTICAM Wi-Fi access point for the M8S (hostapd on USB Wi-Fi wlan1, 192.168.4.1)
+Requires=sys-subsystem-net-devices-wlan1.device
+After=sys-subsystem-net-devices-wlan1.device NetworkManager.service
+Wants=rpicamera3-multicam-dhcp.service
+
+[Service]
+Type=simple
+ExecStartPre=/usr/sbin/ip link set wlan1 up
+ExecStartPre=/usr/sbin/ip addr replace 192.168.4.1/24 dev wlan1
+ExecStart=/usr/sbin/hostapd /etc/rpicamera3/multicam-ap.conf
+ExecStopPost=-/usr/sbin/ip addr flush dev wlan1
+Restart=on-failure
+RestartSec=5

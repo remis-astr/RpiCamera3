@@ -1,0 +1,33 @@
+# hostapd : point d'accès MULTICAM du Pi, clé USB MT7921AU (wlan1) — copie de la conf A7S
+# Copier en /etc/rpicamera3/multicam-ap.conf (root, 600) avec la clé de l'A7S
+# (Multicam-A7S/network/multicam-ap/multicam.conf) : jamais dans ce dépôt.
+# 5 GHz channel 149, 80 MHz (centre index 155), WPA2-PSK, same SSID/key as Multicam.
+# Channel 149 rather than 36 (18/11/2026): at home, the 36-48 block is shared
+# with the Livebox (channel 48) and the M8S (BCM4335) got 0.6-2 MB/s with
+# losses; on 149 it gets 12 MB/s, no loss (44 at 20 MHz: 8.5 MB/s). In France
+# 5725-5875 MHz is SRD, 25 mW: the self-managed AIC8800 sets the power itself.
+interface=wlan1
+driver=nl80211
+ctrl_interface=/run/hostapd
+ssid=MULTICAM
+hw_mode=a
+channel=149
+wmm_enabled=1
+
+ieee80211n=1
+ht_capab=[HT40+][SHORT-GI-20][SHORT-GI-40]
+ieee80211ac=1
+vht_capab=[SHORT-GI-80]
+vht_oper_chwidth=1
+vht_oper_centr_freq_seg0_idx=155
+ieee80211ax=1
+he_oper_chwidth=1
+he_oper_centr_freq_seg0_idx=155
+
+auth_algs=1
+wpa=2
+wpa_key_mgmt=WPA-PSK
+rsn_pairwise=CCMP
+wpa_passphrase=CLE_DE_L_A7S
+# MT7921 (pas « self-managed » comme l AIC8800) : pays déclaré, 149 à 13 dBm en FR
+country_code=FR

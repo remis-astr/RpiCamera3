@@ -1,0 +1,12 @@
+# DHCP du point d'accès MULTICAM (téléphone, tablette) ; le M8S est en
+# adresse fixe 192.168.4.2. Repris de l'A7S (multicam-dhcp.service).
+[Unit]
+Description=DHCP for the MULTICAM access point (dnsmasq on wlan1, 192.168.4.10-100)
+BindsTo=rpicamera3-multicam-ap.service
+After=rpicamera3-multicam-ap.service
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/dnsmasq --conf-file=/dev/null --keep-in-foreground --interface=wlan1 --bind-dynamic --except-interface=lo --dhcp-range=192.168.4.10,192.168.4.100,1h --dhcp-leasefile=/var/lib/misc/rpicamera3-multicam-dhcp.leases --pid-file=/run/rpicamera3-multicam-dhcp.pid
+Restart=on-failure
+RestartSec=5

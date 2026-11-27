@@ -4,10 +4,10 @@ Les pages référencent leurs fichiers en absolu (/static/ui.css,
 importScripts('/static/opencv-bindings.min.js')…), or /static est celui de
 Rpicamera3 : on réécrit /static/ → /mc/ à la volée dans le HTML, le JS et le
 CSS servis, les fichiers sur disque restent ceux de Multicam (synchronisés
-par tools/sync_multicam_web.sh). Les liens de navigation vers Guidage et
-Galerie de Multicam sont masqués : leurs routes serveur n'existent pas ici
-(guidage = M8S, galerie = onglet Rpicamera3) ; « Caméra » (/) ramène à
-l'interface Rpicamera3.
+par tools/sync_multicam_web.sh). Le lien Galerie de Multicam est masqué
+(galerie = onglet Rpicamera3) ; « Caméra » (/) ramène à l'interface
+Rpicamera3. Guidage (monture M8S, catalogue GoTo, suivi) parle au M8S par
+le relais /m8s/ (backend/api/routes_m8s.py) au lieu du port 8080 de la carte.
 """
 from __future__ import annotations
 
@@ -22,7 +22,16 @@ router = APIRouter()
 MC_DIR = Path(__file__).resolve().parent.parent.parent / "web" / "multicam"
 _TEXT_EXTS = {".html", ".js", ".css"}
 _HIDE_NAV = ('<style>/* Rpicamera3 : pages Multicam sans routes ici */'
-             'a[href$="guidage.html"],a[href$="photos_gallery.html"]{display:none!important}</style>')
+             'a[href$="photos_gallery.html"]{display:none!important}</style>')
+# Guidage : API du M8S par le relais du serveur (même origine) ; la page
+# règle aussi la caméra guide de la carte (source, mode, pose, gain, flux de
+# mise au point) : ici la caméra est la principale, réglée par Rpicamera3, et
+# la caméra guide du M8S se règle sur la carte qui la porte → masqué, seule la
+# focale (réglage du M8S pour le plate solve) reste.
+_GUIDE_API = ("`${location.protocol}//${location.hostname}:8080`", "`${location.origin}/m8s`")
+_GUIDE_HIDE = ('<style>/* Rpicamera3 : caméra guide réglée sur sa propre carte */'
+               '#sec-cam .field:not(:has(#cam-focal)),#sec-cam .note,#view-focus{display:none!important}'
+               '</style>')
 # Le lien « Caméra » et le logo ramènent au choix du mode de traitement
 # (Pi 5 ou navigateur) au lieu d'ouvrir directement l'interface Rpicamera3 ;
 # curseur « Meilleures … % » de Lucky étendu à 100 %.
@@ -104,8 +113,16 @@ async def mc_file(path: str) -> Response:
     if target.suffix not in _TEXT_EXTS:
         return FileResponse(target)
     text = target.read_text(encoding="utf-8").replace("/static/", "/mc/")
-    if target.suffix == ".html":
+    if target.name == "guidage.html":
+        # page sans calcul ni caméra : ni badge GPU, ni ClearHDR, ni zone capteur
+        assert _GUIDE_API[0] in text, "guidage.html : base de l'API M8S introuvable"
+        text = text.replace(*_GUIDE_API).replace("</head>", _HIDE_NAV + _MODE_LINK + _GUIDE_HIDE + "</head>", 1)
+    elif target.suffix == ".html":
         text = text.replace("</head>", _HIDE_NAV + _MODE_LINK + _GPU_BADGE + _HDR_TOGGLE + _SENSOR_ZONE + "</head>", 1)
+    elif target.name == "goto_catalog.js":
+        # chemins absolus : le module sert aussi la vue Guidage de l'UI (page « / »)
+        assert "'catalog/" in text, "goto_catalog.js : chemins du catalogue introuvables"
+        text = text.replace("'catalog/", "'/mc/catalog/")
     media = mimetypes.guess_type(target.name)[0] or "text/plain"
     if target.suffix == ".js":
         media = "text/javascript"

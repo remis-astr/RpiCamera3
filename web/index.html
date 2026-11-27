@@ -11,7 +11,6 @@
   <h1 id="ui-name">Rpicamera3</h1>
   <nav id="tabs">
     <button class="tab active" data-view="capture">Capture</button>
-    <button class="tab" data-view="gallery">Galerie</button>
     <button class="tab" data-view="minicam" hidden id="tab-minicam">MiniCam</button>
     <button class="tab mode-tab" data-view="lucky">Lucky</button>
     <button class="tab mode-tab" data-view="live">Live</button>
@@ -19,6 +18,8 @@
     <button class="tab mode-tab" data-view="galaxy">Galaxy</button>
     <button class="tab mode-tab" data-view="collim">Collim</button>
     <button class="tab mode-tab" data-view="polar">Polar</button>
+    <button class="tab mode-tab" data-view="guide" title="Monture M8S : GoTo catalogue, suivi, raquette, plate solve, autoguidage">Guidage</button>
+    <button class="tab" data-view="gallery">Galerie</button>
   </nav>
   <button class="tab" data-view="network" id="tab-network" title="Réseau : Wi-Fi maison ou point d'accès terrain">📶</button>
   <a id="mc-link" class="tab" href="/mc/" title="Pages Multicam : empilement dans le navigateur (WebGPU), flux RAW du Pi 5">Navigateur ↗</a>
@@ -47,7 +48,7 @@
     <div class="ch-cards">
       <div class="ch-card">
         <p class="ch-title"><svg class="ch-icon" viewBox="0 0 24 24" aria-hidden="true"><g fill="#d2264d" stroke="#8e1430" stroke-width="0.5"><circle cx="12" cy="9.2" r="2.3"/><circle cx="9.4" cy="10.4" r="2.3"/><circle cx="14.6" cy="10.4" r="2.3"/><circle cx="12" cy="12.6" r="2.3"/><circle cx="9.2" cy="13.8" r="2.3"/><circle cx="14.8" cy="13.8" r="2.3"/><circle cx="12" cy="16" r="2.3"/><circle cx="10.4" cy="18.4" r="2.3"/><circle cx="13.6" cy="18.4" r="2.3"/><circle cx="12" cy="20.6" r="2.3"/></g><g fill="#2f9a3a"><path d="M12 7.2 8 3.6l3 .4L12 1.8 13 4l3-.4z"/></g><g fill="#fff" opacity=".35"><circle cx="11.2" cy="8.4" r=".7"/><circle cx="8.6" cy="13" r=".6"/><circle cx="13.6" cy="15.2" r=".6"/></g></svg> Sur le Raspberry Pi 5</p>
-        <p>Interface RpiCamera3 : Capture, Lucky, Live, JSK, Galaxy, Collimation, Polar.</p>
+        <p>Interface RpiCamera3 : Capture, Lucky, Live, JSK, Galaxy, Collimation, Polar, Guidage (monture M8S).</p>
         <p>Le Pi empile et traite ; cet appareil affiche le résultat. Peu de débit réseau.</p>
         <p class="ch-tip">Conseillé sur téléphone ou avec un Wi-Fi faible.</p>
         <button class="btn pa-main" id="ch-pi">Utiliser le Pi 5</button>
@@ -223,6 +224,12 @@
         <select id="lk-align">
           <option value="on">Multi-points (recommandé)</option>
           <option value="off">Aucun (images telles quelles)</option>
+        </select>
+        <label style="margin-top:.4rem" title="Recentrage de chaque image avant l'alignement multi-points. Planète : le disque entier est dans le champ, recentrage sur son barycentre. Surface : Lune ou Soleil en gros plan (la zone éclairée touche les bords), décalage mesuré par corrélation de phase avec l'image de référence. Auto : barycentre si un disque entier est détecté, sinon corrélation de phase.">Cible</label>
+        <select id="lk-target">
+          <option value="auto">Auto (disque détecté ou surface)</option>
+          <option value="disc">Planète (disque entier)</option>
+          <option value="surface">Surface (Lune, Soleil)</option>
         </select>
         <label>Zones d'alignement <span id="lk-ps-v">20</span> px <span class="pa-note">(plus grand = plus robuste et rapide, moins de détail local)</span></label>
         <input type="range" id="lk-ps" min="12" max="64" step="4" value="20">
@@ -559,11 +566,19 @@
           </div>
           <p class="pa-note" id="pa-n-note"></p>
         </div>
-        <ol class="pa-note">
-          <li>Pointez une étoile brillante près du méridien et de l'équateur céleste.</li>
-          <li>Bloquez le tube : il ne doit plus bouger pendant tout le cycle.</li>
-          <li>Ramenez la table en début de course, puis Commencer.</li>
-        </ol>
+        <fieldset class="rec">
+          <legend>Support</legend>
+          <select id="pa-support">
+            <option value="table">Table équatoriale</option>
+            <option value="mount">Monture équatoriale (M8S)</option>
+          </select>
+          <div id="pa-mount-opts">
+            <label>Rotation AD totale <input type="number" id="pa-travel" min="10" max="90" step="5"> °</label>
+            <label>Sens <select id="pa-dir" class="pa-inline"><option value="w">vers l'Ouest</option><option value="e">vers l'Est</option></select></label>
+            <label><input type="checkbox" id="pa-auto"> Rotation automatique par le M8S</label>
+          </div>
+        </fieldset>
+        <ol class="pa-note" id="pa-instr"></ol>
         <button class="btn pa-main" id="pa-start">Commencer</button>
       </div>
 
@@ -577,6 +592,7 @@
           <ul class="pa-note" id="pa-cap-list"></ul>
         </div>
         <button class="btn pa-main" id="pa-capture">Capturer</button>
+        <button class="btn pa-main" id="pa-resume" hidden>Reprendre (automatique)</button>
         <button class="btn stop" id="pa-cancel">Annuler</button>
       </div>
 
@@ -635,12 +651,153 @@
     </div>
   </section>
 
+  <!-- Guidage : monture M8S (OnStep) par son API relayée sous /m8s/ (routes_m8s.py) -->
+  <section class="view" id="view-guide">
+    <div class="preview-col gd-col">
+      <div id="gd-wrap">
+        <img id="gd-preview" alt="Image de guidage">
+        <img id="gd-focus" alt="Image directe de la caméra guide" hidden>
+        <div class="gd-viewsel">
+          <button class="btn on" id="gd-view-guide" title="Vignette annotée par le M8S (étoiles, pivot), légère pour le Wi-Fi">Guidage</button>
+          <button class="btn" id="gd-view-focus" title="Image directe de la caméra guide pour la mise au point du chercheur ; s'arrête seule après 5 min sans toucher la page">Mise au point</button>
+        </div>
+        <span class="gd-hint" id="gd-hint">Touchez l'image pour placer le pivot (axe de l'instrument principal)</span>
+      </div>
+      <div class="ctrl gd-read">
+        <div class="gd-kv"><span>État</span><b id="gd-state">—</b></div>
+        <div class="gd-kv"><span>Étoiles</span><b id="gd-stars">—</b></div>
+        <div class="gd-kv"><span>Image</span><b id="gd-frame">—</b></div>
+        <div class="gd-kv"><span>RMS AD</span><b id="gd-rms-ra">—</b></div>
+        <div class="gd-kv"><span>RMS Déc</span><b id="gd-rms-dec">—</b></div>
+        <div class="gd-kv"><span>RMS total</span><b id="gd-rms-tot">—</b></div>
+        <canvas id="gd-chart"></canvas>
+        <p class="pa-note gd-legend"><span style="color:#4aa3ff">■ AD (″)</span> <span style="color:#ff6a5a">■ Déc (″)</span> <span style="color:#666">■ impulsions</span></p>
+      </div>
+    </div>
+    <aside class="controls">
+      <div class="ctrl">
+        <label>Monture <span id="gd-badge" class="gd-badge">M8S…</span> <span id="gd-sim" class="gd-badge gd-warn" hidden>Simulation</span></label>
+        <p id="gd-alert" class="gd-msg gd-err" hidden></p>
+        <p id="gd-time-alert" class="gd-msg gd-warn" hidden></p>
+        <div class="gd-grid">
+          <div class="gd-kv"><span>Type</span><b id="gd-type">—</b></div>
+          <div class="gd-kv"><span>Suivi</span><b id="gd-track">—</b></div>
+          <div class="gd-kv"><span>AD</span><b id="gd-ra">—</b></div>
+          <div class="gd-kv"><span>Déc</span><b id="gd-dec">—</b></div>
+          <div class="gd-kv"><span>Hauteur</span><b id="gd-alt">—</b></div>
+          <div class="gd-kv"><span>Azimut</span><b id="gd-az">—</b></div>
+          <div class="gd-kv"><span>Heure UTC</span><b id="gd-utc">—</b></div>
+          <div class="gd-kv"><span>Contrôleur</span><b id="gd-ctrl">—</b></div>
+        </div>
+        <button class="btn stop pa-main gd-full" id="gd-stop" title="Arrêt immédiat : monture, guidage, alignement">STOP</button>
+        <div class="gd-pair">
+          <button class="btn" id="gd-track-on">Suivi actif</button>
+          <button class="btn" id="gd-track-off">Arrêt du suivi</button>
+        </div>
+        <p id="gd-mount-msg" class="gd-msg"></p>
+      </div>
+
+      <div class="ctrl">
+        <label>GoTo</label>
+        <button class="btn gd-full" id="btn-catalog">Catalogue d'objets…</button>
+        <div id="cat-pick" class="cat-pick hidden"></div>
+        <div class="gd-pair">
+          <input id="goto-ra" class="gd-in" type="text" placeholder="AD hh:mm:ss" inputmode="decimal" aria-label="Ascension droite JNow">
+          <input id="goto-dec" class="gd-in" type="text" placeholder="Déc ±dd:mm:ss" inputmode="decimal" aria-label="Déclinaison JNow">
+        </div>
+        <div class="gd-pair">
+          <button class="btn pa-main" id="gd-goto">GoTo</button>
+          <button class="btn pa-main" id="gd-center" title="GoTo puis plate solves et corrections jusqu'au centrage">GoTo + centrage</button>
+        </div>
+        <p class="pa-note">Coordonnées JNow (le catalogue les calcule pour l'instant du choix).</p>
+      </div>
+
+      <details class="ctrl gd-det" id="gd-pad-box" open>
+        <summary>Raquette</summary>
+        <select id="gd-pad-rate" aria-label="Vitesse"></select>
+        <div class="gd-pad">
+          <span></span><button class="btn" data-dir="n"><b>N</b><small></small></button><span></span>
+          <button class="btn" data-dir="e"><b>E</b><small></small></button>
+          <button class="btn stop" id="gd-pad-stop">STOP</button>
+          <button class="btn" data-dir="w"><b>O</b><small></small></button>
+          <span></span><button class="btn" data-dir="s"><b>S</b><small></small></button><span></span>
+        </div>
+        <p class="pa-note">Maintenir appuyé : la monture s'arrête dès qu'on relâche (ou si la liaison se coupe). Indisponible pendant le guidage et l'alignement.</p>
+      </details>
+
+      <div class="ctrl">
+        <label>Autoguidage</label>
+        <div class="gd-pair">
+          <button class="btn pa-main" id="gd-guide">▶ Guider</button>
+          <button class="btn pa-main" id="gd-guide-stop">Arrêter</button>
+        </div>
+        <div class="gd-pair">
+          <button class="btn" id="gd-calib">Calibrer</button>
+          <button class="btn" id="gd-pivot">Pivot au centre</button>
+        </div>
+        <p id="gd-msg" class="gd-msg"></p>
+        <p id="gd-calib-info" class="pa-note"></p>
+      </div>
+
+      <details class="ctrl gd-det" id="gd-cam-box">
+        <summary>Caméra guide</summary>
+        <label class="gd-row">Mode <select id="gd-cam-mode"></select></label>
+        <label class="gd-row">Pose <input type="number" id="gd-cam-expo" min="1" max="120000" step="50"> ms</label>
+        <label class="gd-row">Gain <input type="number" id="gd-cam-gain" min="1" max="64" step="0.5"></label>
+        <label class="gd-row">Focale guide <input type="number" id="gd-focal" min="20" max="5000" step="1"> mm</label>
+        <p id="gd-cam-msg" class="gd-msg"></p>
+        <p class="pa-note">Caméra du M8S (Minicam). Un mode recadré réduit la latence mais contient moins d'étoiles : résoudre de préférence dans un mode large. La focale est un réglage du M8S (plate solve, échelle du guidage).</p>
+      </details>
+
+      <details class="ctrl gd-det">
+        <summary>Plate solve et alignement</summary>
+        <div class="gd-pair">
+          <button class="btn" id="gd-solve">Résoudre</button>
+          <button class="btn" id="gd-solve-sync">Résoudre + recaler</button>
+        </div>
+        <p id="gd-solve-res" class="gd-msg"></p>
+        <label class="gd-row">Méthode
+          <select id="gd-align-mode"><option value="manual" selected>Manuelle (raquette)</option><option value="auto">Automatique (GoTo)</option></select></label>
+        <label class="gd-row">Points
+          <select id="gd-align-n"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option><option>6</option></select></label>
+        <div id="gd-align-auto">
+          <label class="gd-row">Ciel dégagé vers
+            <select id="gd-align-az"><option value="0">N</option><option value="45">NE</option><option value="90">E</option><option value="135">SE</option><option value="180" selected>S</option><option value="225">SO</option><option value="270">O</option><option value="315">NO</option></select></label>
+          <label class="gd-row">Étendue
+            <select id="gd-align-span"><option>60</option><option selected>90</option><option>120</option><option>180</option></select></label>
+          <label class="gd-row">Hauteurs
+            <select id="gd-align-alts"><option value="30,55">30–55°</option><option value="35,65" selected>35–65°</option><option value="45,70">45–70°</option></select></label>
+        </div>
+        <p class="pa-note" id="gd-align-help"></p>
+        <button class="btn gd-full" id="gd-align">Démarrer l'alignement (monture en position home)</button>
+        <div class="gd-pair">
+          <button class="btn" id="gd-align-add" hidden>Ajouter ce point</button>
+          <button class="btn stop" id="gd-align-abort" hidden>Interrompre</button>
+        </div>
+        <p id="gd-align-sep" class="gd-msg"></p>
+        <pre id="gd-align-log" class="gd-log" hidden></pre>
+      </details>
+
+      <details class="ctrl gd-det">
+        <summary>Réglages du guidage</summary>
+        <div class="gd-settings" id="gd-settings"></div>
+        <label class="gd-row"><input type="checkbox" id="gd-sim-toggle"> Mode simulation (ciel et monture simulés)</label>
+      </details>
+    </aside>
+  </section>
+
   <section class="view" id="view-network">
     <div class="net-col">
       <div class="ctrl">
         <label>Wi-Fi (wlan0)</label>
         <p class="net-big" id="net-mode">—</p>
         <p class="pa-note" id="net-detail"></p>
+      </div>
+      <div class="ctrl">
+        <label>MULTICAM 5 GHz : monture M8S (clé Wi-Fi USB)</label>
+        <p class="net-big" id="net-mc">—</p>
+        <button class="btn pa-main" id="net-mc-btn" disabled>Activer MULTICAM</button>
+        <p class="pa-note">Point d'accès de la Multicam A7S (même nom, même mot de passe, canal 149) sur la clé USB : le M8S s'y connecte seul (192.168.4.2), la page Monture le pilote. Le Wi-Fi maison reste actif. Ne pas allumer en même temps la Multicam A7S, ni le point d'accès Rpicamera3 ci-dessous.</p>
       </div>
       <div class="ctrl">
         <label>Mode distant : point d'accès</label>
@@ -686,5 +843,6 @@
 <script src="/static/gpu_check.js"></script>
 <script src="/static/viewer.js"></script>
 <script src="/static/app.js"></script>
+<script type="module" src="/static/guide.js"></script>
 </body>
 </html>

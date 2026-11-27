@@ -32,6 +32,9 @@ class StackMethod(BaseModel):
     cumulative: bool = False
     keep_percent: float = Field(20.0, ge=1.0, le=100.0)
     align: bool = True                     # False : images empilées sans recalage
+    # recentrage avant les AP : auto, planète entière (barycentre), surface
+    # (Lune/Soleil en gros plan, corrélation de phase) — comme Multicam
+    target: Literal["auto", "disc", "surface"] = "auto"
 
 
 class StartLiveBody(StackMethod):
@@ -48,6 +51,16 @@ class ReplayBody(StackMethod):
     buffer_size: int = Field(50, ge=5, le=500)
     search_radius: int = Field(8, ge=4, le=64)   # autour de la dérive (déjà compensée)
     patch_size: int = Field(20, ge=8, le=64)     # taille des zones d'alignement (px demi-rés.)
+
+
+class TargetBody(BaseModel):
+    target: Literal["auto", "disc", "surface"]
+
+
+@router.post("/target")
+async def target(body: TargetBody, request: Request) -> JSONResponse:
+    """Cible, applicable pendant le live (stack suivant)."""
+    return JSONResponse({"target": _controller(request).set_target(body.target)})
 
 
 class PoolBody(BaseModel):
@@ -114,7 +127,7 @@ async def start_live(body: StartLiveBody, request: Request) -> JSONResponse:
     ctrl._engine_kwargs.update(buffer_size=body.buffer_size, search_radius=body.search_radius,
                                patch_size=body.patch_size,
                                cumulative=body.cumulative, keep_percent=body.keep_percent,
-                               align_enabled=body.align)
+                               align_enabled=body.align, target=body.target)
     from backend.modes.lucky_stack.engine import LuckyStackRawEngine
     ctrl.engine = LuckyStackRawEngine(**ctrl._engine_kwargs)
     pause_preview(request.app)   # libère la caméra pour la capture Lucky continue
@@ -141,7 +154,7 @@ async def start_replay(body: ReplayBody, request: Request) -> JSONResponse:
     ctrl._engine_kwargs.update(buffer_size=body.buffer_size, search_radius=body.search_radius,
                                patch_size=body.patch_size,
                                cumulative=body.cumulative, keep_percent=body.keep_percent,
-                               align_enabled=body.align)
+                               align_enabled=body.align, target=body.target)
     from backend.modes.lucky_stack.engine import LuckyStackRawEngine
     ctrl.engine = LuckyStackRawEngine(**ctrl._engine_kwargs)
     ctrl.start_replay(str(path), bl_scale=body.bl_scale)
