@@ -7,6 +7,7 @@ par Storage.resolve() avant toute lecture (l'UI envoie des chemins).
 from __future__ import annotations
 
 import mimetypes
+from pathlib import Path
 
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -39,7 +40,29 @@ async def get_file(rel: str, request: Request) -> Response:
     if path is None:
         return Response(status_code=404)
     media = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-    return FileResponse(path, media_type=media)
+    # Nom d'origine dans Content-Disposition : sans lui, le navigateur
+    # enregistre sous « file » (fin de l'URL). « inline » garde l'affichage
+    # direct des vignettes et des vidéos.
+    return FileResponse(path, media_type=media, filename=path.name, content_disposition_type="inline")
+
+
+@router.delete("/file")
+async def delete_file(rel: str, request: Request) -> JSONResponse:
+    """Supprime un fichier de la galerie (un de ceux que /list énumère).
+    Refusé pour le fichier en cours d'enregistrement."""
+    storage = request.app.state.storage
+    path = storage.resolve(rel)
+    if path is None or not path.is_file() or not storage.is_gallery_file(path):
+        return JSONResponse({"error": "fichier introuvable"}, status_code=404)
+    rec = getattr(request.app.state, "recording", None)
+    busy = rec is not None and bool(getattr(rec, "recording", False))
+    if busy and getattr(rec, "last_path", None) and Path(rec.last_path).resolve() == path:
+        return JSONResponse({"error": "fichier en cours d'enregistrement"}, status_code=409)
+    try:
+        path.unlink()
+    except OSError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=500)
+    return JSONResponse({"deleted": rel})
 
 
 @router.get("/disk")

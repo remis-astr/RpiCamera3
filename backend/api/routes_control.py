@@ -1,8 +1,8 @@
 """Réglages fins des paramètres de capture.
 
-Gain et balance des blancs réglables au dixième (demande explicite : les
-anciens pas entiers de Rpicamera2 étaient trop grossiers pour l'ajustement
-fin en ciel profond). Tout passe par des float, validés à une décimale par
+Gain réglable au dixième, balance des blancs au centième (demandes
+explicites : les anciens pas entiers de Rpicamera2 étaient trop grossiers
+pour l'ajustement fin en ciel profond, puis le dixième pour la couleur). Tout passe par des float, validés à une décimale par
 Pydantic plutôt que silencieusement arrondis par l'appelant.
 
 Mode capteur et position du crop relancent le flux caméra : refusés tant
@@ -30,8 +30,8 @@ class ExposureRequest(BaseModel):
 
 
 class WBRequest(BaseModel):
-    red: float = Field(..., ge=0.1, le=8.0, multiple_of=0.1)
-    blue: float = Field(..., ge=0.1, le=8.0, multiple_of=0.1)
+    red: float = Field(..., ge=0.1, le=8.0, multiple_of=0.01)
+    blue: float = Field(..., ge=0.1, le=8.0, multiple_of=0.01)
 
 
 class ModeRequest(BaseModel):
@@ -98,7 +98,7 @@ async def set_exposure(body: ExposureRequest, request: Request) -> dict:
 
 @router.post("/wb")
 async def set_wb(body: WBRequest, request: Request) -> dict:
-    """Gains rouge/bleu de l'ISP : aperçu, PNG, H264. Le RAW (FITS, SER,
+    """Gains rouge/bleu de l'ISP : aperçu, PNG, MP4. Le RAW (FITS, SER,
     empilements) n'en dépend pas."""
     camera = request.app.state.camera
     camera.set_wb(body.red, body.blue)
@@ -107,7 +107,7 @@ async def set_wb(body: WBRequest, request: Request) -> dict:
 
 @router.post("/isp")
 async def set_isp(body: IspRequest, request: Request) -> dict:
-    """Réglages ISP (aperçu, PNG, H264, JPEG AllSky ; pas le RAW)."""
+    """Réglages ISP (aperçu, PNG, MP4, JPEG AllSky ; pas le RAW)."""
     return {"isp": request.app.state.camera.set_isp(**body.model_dump())}
 
 

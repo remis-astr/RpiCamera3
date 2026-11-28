@@ -90,15 +90,28 @@ $("exp-slider").addEventListener("input", (e) => {
   const v = parseFloat(e.target.value); $("exp-value").textContent = v; sendExp(v);
 });
 
-// ── Balance des blancs (gains ISP rouge/bleu, au dixième) ──────────────
+// ── Balance des blancs (gains ISP rouge/bleu, au centième) ─────────────
+// Curseur pour le gros réglage, champ numérique pour le fin (flèches ou
+// saisie, pas de 0,01) : les deux restent synchronisés.
+const wbClamp = (v) => Math.min(8, Math.max(0.1, Math.round(v * 100) / 100));
 const sendWB = throttledPost("/api/control/wb", () => ({
-  red: Math.round(parseFloat($("wb-r").value) * 10) / 10,
-  blue: Math.round(parseFloat($("wb-b").value) * 10) / 10,
+  red: wbClamp(parseFloat($("wb-r-v").value) || 1),
+  blue: wbClamp(parseFloat($("wb-b-v").value) || 1),
 }));
-[["wb-r", "wb-r-v"], ["wb-b", "wb-b-v"]].forEach(([s, v]) =>
-  $(s).addEventListener("input", (e) => { $(v).textContent = Number(e.target.value).toFixed(1); sendWB(); }));
+[["wb-r", "wb-r-v"], ["wb-b", "wb-b-v"]].forEach(([s, v]) => {
+  $(s).addEventListener("input", (e) => { $(v).value = wbClamp(parseFloat(e.target.value)).toFixed(2); sendWB(); });
+  $(v).addEventListener("input", (e) => {
+    const x = parseFloat(e.target.value);
+    if (!Number.isFinite(x) || x < 0.1 || x > 8) return;   // saisie en cours ou hors plage
+    $(s).value = wbClamp(x); sendWB();
+  });
+  $(v).addEventListener("change", (e) => {                 // validation : borne et arrondit
+    const x = wbClamp(parseFloat(e.target.value) || 1);
+    e.target.value = x.toFixed(2); $(s).value = x; sendWB();
+  });
+});
 
-// ── Réglages ISP (flux main : aperçu, PNG, H264, AllSky ; pas le RAW) ───
+// ── Réglages ISP (flux main : aperçu, PNG, MP4, AllSky ; pas le RAW) ────
 const ISP_DEFAULTS = { contrast: 1, sharpness: 1, saturation: 1, brightness: 0, noise_reduction: 1 };
 const ispEls = () => document.querySelectorAll("[data-isp]");
 const ispVal = (el) => (el.tagName === "SELECT" ? parseInt(el.value) : Math.round(parseFloat(el.value) * 100) / 100);
@@ -176,7 +189,8 @@ function showCamStatus(s) {
   if (s.orientation != null) $("cam-orient").value = String(s.orientation);
   showIsp(s.isp);
   for (const [id, k] of [["wb-r", "wb_red"], ["wb-b", "wb_blue"]]) {
-    $(id).value = s[k]; $(id + "-v").textContent = Number(s[k]).toFixed(1);
+    $(id).value = s[k];
+    if (document.activeElement !== $(id + "-v")) $(id + "-v").value = Number(s[k]).toFixed(2);
   }
   gainMax = s.gain_max || 64; gainThr = s.hcg_threshold;
   $("gain-slider").value = posFromGain(s.gain); showGain(s.gain);
@@ -301,7 +315,7 @@ async function startRecording(kind) {
   else {
     let path, body;
     if (kind === "video-ser") { path = "/api/record/video"; body = { format: "ser", duration_s: duration, bits: parseInt($("ser-bits").value) || 0 }; }
-    else if (kind === "video-h264") { path = "/api/record/video"; body = { format: "h264", duration_s: duration }; }
+    else if (kind === "video-mp4") { path = "/api/record/video"; body = { format: "mp4", duration_s: duration, video_width: parseInt($("mp4-width").value) || 0 }; }
     else if (kind === "timelapse") {
       path = "/api/record/timelapse";
       body = { interval_s: interval, max_frames: Math.max(0, parseInt($("tl-max").value) || 0),
@@ -400,10 +414,31 @@ async function loadGallery() {
         ? `<img src="${fileUrl}" loading="lazy">` : `<div class="meta" style="aspect-ratio:4/3;display:flex;align-items:center;justify-content:center">${it.type.toUpperCase()}</div>`;
       const el = document.createElement("div");
       el.className = "gitem";
-      el.innerHTML = `${thumb}<div class="meta"><a href="${fileUrl}" download>${it.name}</a><br>${it.size_mb} Mo</div>`;
+      el.innerHTML = `${thumb}<div class="meta"><a href="${fileUrl}" download="${it.name}">${it.name}</a><br>${it.size_mb} Mo` +
+        `<button class="gdel" title="Supprimer ce fichier">Supprimer</button></div>`;
+      el.querySelector(".gdel").addEventListener("click", (e) => galleryDelete(e.currentTarget, it, el));
       grid.appendChild(el);
     }
   } catch (e) { $("gallery-grid").innerHTML = "<p style='color:var(--dim)'>Galerie indisponible</p>"; }
+}
+
+// Suppression en deux appuis (pas de boîte de dialogue, kiosk tactile) :
+// le premier arme le bouton 3 s, le second supprime.
+async function galleryDelete(btn, it, el) {
+  if (!btn.classList.contains("armed")) {
+    btn.classList.add("armed"); btn.textContent = "Confirmer ?";
+    setTimeout(() => { btn.classList.remove("armed"); btn.textContent = "Supprimer"; }, 3000);
+    return;
+  }
+  btn.disabled = true;
+  const r = await fetch("/api/gallery/file?rel=" + encodeURIComponent(it.rel), { method: "DELETE" });
+  if (r.ok) {
+    el.remove();
+    api("/api/gallery/disk").then((d) => { $("disk-usage").textContent = `${d.free_gb} Go libres / ${d.total_gb} Go (${d.used_pct}%)`; }).catch(() => {});
+  } else {
+    btn.disabled = false; btn.classList.remove("armed");
+    btn.textContent = "⚠ " + ((await r.json().catch(() => ({}))).error || `erreur ${r.status}`);
+  }
 }
 
 // ── Explorateur de fichiers (commun aux modes) ─────────────────────────

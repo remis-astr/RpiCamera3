@@ -1,4 +1,4 @@
-"""Enregistrement vidéo — planétaire (RAW12 → SER) et général (H.264 / MJPEG).
+"""Enregistrement vidéo — planétaire (RAW12 → SER) et général (MP4 H.264).
 
 Formats, par ordre d'importance pour l'astro :
 
@@ -16,8 +16,12 @@ Formats, par ordre d'importance pour l'astro :
   de stacking mésinterprètent la plage dynamique. On redescend donc en LSB
   (>> (16 - bits)) avant écriture (SerRecorder.shift).
 
-- **H.264 / MJPEG** (vidéo générale) : via les encodeurs picamera2 (matériel
-  H.264 du Pi), sortie fichier directe.
+- **MP4 H.264** (vidéo à regarder ou partager, pas pour l'empilement) :
+  flux ISP "main" encodé par picamera2, en LOGICIEL sur Pi 5 (libav, pas
+  d'encodeur matériel), dans un conteneur MP4 avec l'horodatage de chaque
+  image (PyavOutput). L'ancien .h264 nu sans conteneur annonçait 30 i/s
+  quelle que soit la cadence réelle et n'était pas lu par tous les
+  lecteurs ; MJPEG retiré (fichiers lourds, sans intérêt à côté du MP4).
 
 Le recorder tourne dans un thread ; capture + écriture ne bloquent pas l'API.
 """
@@ -39,7 +43,7 @@ _BAYER_TO_COLOR_ID = {"RGGB": 8, "GRBG": 9, "GBRG": 10, "BGGR": 11}
 
 
 class VideoRecorder:
-    """Enregistre un flux caméra en SER RAW ou en vidéo encodée (H.264/MJPEG)."""
+    """Enregistre un flux caméra en SER RAW ou en vidéo MP4 (H.264)."""
 
     def __init__(self, camera) -> None:
         self.camera = camera           # CameraController ouvert
@@ -75,42 +79,46 @@ class VideoRecorder:
         self.frames_written = rec.written
         self.recording = False
 
-    # ── Vidéo encodée (H.264 / MJPEG) ────────────────────────────────────
+    # ── Vidéo MP4 (H.264) ────────────────────────────────────────────────
 
-    def record_encoded(self, path: str | Path, duration_s: float, codec: str = "h264",
-                        bitrate: int = 10_000_000) -> None:
-        """Enregistre le flux ISP "main" en H.264 ou MJPEG via les encodeurs
-        picamera2 (H.264 = encodeur matériel du Pi). Bloquant pendant
-        duration_s puis arrête — lancé par l'appelant dans un thread si besoin."""
-        from picamera2.encoders import H264Encoder, MJPEGEncoder
-        from picamera2.outputs import FileOutput
+    def record_mp4(self, path: str | Path, duration_s: float, bitrate: int = 10_000_000,
+                   on_end=None) -> None:
+        """Enregistre le flux ISP "main" en MP4 H.264 (encodeur logiciel libav
+        sur Pi 5, horodatages réels de chaque image). Bloquant pendant
+        duration_s ou jusqu'à stop() — lancé par l'appelant dans un thread.
+        on_end : appelé à la fin, encodeur arrêté (rétablir la taille du flux)."""
+        from picamera2.encoders import H264Encoder
+        from picamera2.outputs import PyavOutput
 
         picam2 = self.camera._picam2
-        if picam2 is None:
-            raise RuntimeError("caméra non ouverte")
-        if codec == "h264":
-            encoder = H264Encoder(bitrate=bitrate)
-        elif codec == "mjpeg":
-            encoder = MJPEGEncoder(bitrate=bitrate)
-        else:
-            raise ValueError(f"codec inconnu: {codec!r} (h264 | mjpeg)")
-
-        path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self.recording = True
-        self.last_path = str(path)
         try:
-            picam2.start_encoder(encoder, FileOutput(str(path)))
-            t_end = time.monotonic() + duration_s
+            if picam2 is None:
+                raise RuntimeError("caméra non ouverte")
+            path = Path(path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self.recording = True
+            self.last_path = str(path)
+            self.frames_written = 0
+            encoder = H264Encoder(bitrate=bitrate)
+            picam2.start_encoder(encoder, PyavOutput(str(path), format="mp4"))
+            t0 = time.monotonic()
+            t_end = t0 + duration_s
             while not self._stop.is_set() and time.monotonic() < t_end:
                 time.sleep(0.1)
-        finally:
             try:
                 picam2.stop_encoder()
             except Exception:
-                pass
+                log.exception("Arrêt de l'encodeur")
+            log.info("Vidéo MP4 terminée → %s (%.1f s)", path, time.monotonic() - t0)
+        except Exception:
+            log.exception("Vidéo MP4")
+        finally:
             self.recording = False
-            log.info("Vidéo %s terminée → %s", codec, path)
+            if on_end is not None:
+                try:
+                    on_end()
+                except Exception:
+                    log.exception("Fin de vidéo MP4")
 
     def stop(self) -> None:
         """Arrête la capture ; un SER finit de vider son tampon en arrière-plan

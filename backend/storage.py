@@ -10,7 +10,7 @@ Arborescence (base configurable, défaut ~/rpicamera3, sur NVMe) :
 
     <base>/
       photos/<YYYY-MM-DD>/     photo_<stamp>.{jpg,png,fits}
-      videos/<YYYY-MM-DD>/     video_<stamp>.{ser,h264,mjpeg}
+      videos/<YYYY-MM-DD>/     video_<stamp>.{ser,mp4}
       stacks/lucky/<date>/     lucky_<stamp>.{png,fits}
       stacks/live/<date>/      live_<stamp>.{png,fits}
       stacks/galaxy/<date>/    galaxy_<stamp>.png  (filtre structure appliqué)
@@ -113,6 +113,19 @@ class Storage:
                 "mtime": d.stat().st_mtime,
             })
         return out
+
+    def is_gallery_file(self, path: Path) -> bool:
+        """Vrai si `path` est un fichier qu'une catégorie de la galerie
+        énumère (seuls ceux-là sont supprimables depuis l'UI)."""
+        base = self.base.resolve()
+        for sub, exts in _CATEGORIES.values():
+            try:
+                path.resolve().relative_to(base / sub)
+            except ValueError:
+                continue
+            if path.suffix.lower() in exts:
+                return True
+        return False
 
     def resolve(self, rel: str) -> Path | None:
         """Chemin absolu d'un `rel` renvoyé par list_* — refuse toute

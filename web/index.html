@@ -86,13 +86,16 @@
         <input type="range" id="exp-slider" min="1" max="5000" step="1" value="100">
       </div>
       <div class="ctrl">
-        <label>Balance rouge <span id="wb-r-v">1.0</span> · bleu <span id="wb-b-v">1.0</span>
-          <span class="pa-note">(aperçu, PNG, H264 — pas le RAW)</span></label>
-        <input type="range" id="wb-r" min="0.1" max="8" step="0.1" value="1.0">
-        <input type="range" id="wb-b" min="0.1" max="8" step="0.1" value="1.0">
+        <label>Balance des blancs <span class="pa-note">(aperçu, PNG, MP4 — pas le RAW)</span></label>
+        <div class="wb-row"><span>Rouge</span>
+          <input type="range" id="wb-r" min="0.1" max="8" step="0.01" value="1.0">
+          <input type="number" id="wb-r-v" min="0.1" max="8" step="0.01" value="1.00" inputmode="decimal"></div>
+        <div class="wb-row"><span>Bleu</span>
+          <input type="range" id="wb-b" min="0.1" max="8" step="0.01" value="1.0">
+          <input type="number" id="wb-b-v" min="0.1" max="8" step="0.01" value="1.00" inputmode="decimal"></div>
       </div>
       <details class="ctrl" id="isp-box">
-        <summary>Image (ISP) <span class="pa-note">(aperçu, PNG, H264, AllSky — pas le RAW)</span></summary>
+        <summary>Image (ISP) <span class="pa-note">(aperçu, PNG, MP4, AllSky — pas le RAW)</span></summary>
         <label>Contraste <span id="isp-contrast-v">1.0</span></label>
         <input type="range" id="isp-contrast" data-isp="contrast" min="0" max="4" step="0.1" value="1">
         <label>Netteté <span id="isp-sharpness-v">1.0</span></label>
@@ -131,11 +134,12 @@
         <legend>Enregistrement</legend>
         <label>Durée <input type="number" id="rec-duration" value="30" min="1"> s</label>
         <label>Intervalle <input type="number" id="rec-interval" value="30" min="1"> s</label>
+        <label>MP4 <select id="mp4-width"><option value="1920">1920 px (fluide)</option><option value="0">pleine taille (lent)</option></select></label>
         <label>SER <select id="ser-bits"><option value="0">profondeur capteur</option><option value="8">8 bits</option></select></label>
         <p class="pa-note" id="ser-estimate"></p>
         <div class="actions">
           <button class="btn" data-rec="video-ser">Vidéo SER</button>
-          <button class="btn" data-rec="video-h264">Vidéo H264</button>
+          <button class="btn" data-rec="video-mp4" title="Vidéo à regarder ou partager (H.264, lisible partout) ; pour l'empilement, prendre le SER">Vidéo MP4</button>
           <button class="btn" data-rec="timelapse">Timelapse</button>
           <button class="btn" data-rec="allsky">AllSky</button>
           <button class="btn stop" data-rec="stop">■ Stop</button>

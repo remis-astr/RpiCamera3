@@ -1,4 +1,4 @@
-"""Routes d'enregistrement : vidéo (SER/H264/MJPEG), timelapse, allsky.
+"""Routes d'enregistrement : vidéo (SER/MP4), timelapse, allsky.
 
 Une seule acquisition longue à la fois (la caméra est partagée) : l'état vit
 dans app.state.recording. Les moteurs sous-jacents (backend/capture/*) tournent
@@ -34,7 +34,8 @@ def _busy(request: Request) -> bool:
 
 
 class VideoBody(BaseModel):
-    format: str = "ser"                 # ser | h264 | mjpeg
+    format: str = "ser"                 # ser | mp4
+    video_width: int = Field(1920, ge=0)  # MP4 : largeur maximale (0 = pleine taille)
     duration_s: float = Field(10.0, gt=0)
     fps: float = Field(0.0, ge=0)       # SER : 0 = toutes les images du capteur
     bits: Literal[0, 8] = 0             # SER : 0 = profondeur du capteur, 8 = octet de poids fort
@@ -108,13 +109,29 @@ async def start_video(body: VideoBody, request: Request) -> JSONResponse:
             request.app.state.recording = None
             return JSONResponse({"error": str(e)}, status_code=507)
         return JSONResponse({"started": True, "format": "ser", "path": str(path), "ser": rec.status()})
-    elif body.format in ("h264", "mjpeg"):
-        path = storage.video_path(body.format)
-        threading.Thread(target=rec.record_encoded,
-                         args=(path, body.duration_s, body.format),
-                         daemon=True).start()
+    elif body.format == "mp4":
+        # Flux main réduit à la largeur demandée le temps de la vidéo (relance
+        # du flux : aperçu en pause pendant la relance), rétabli à la fin.
+        path = storage.video_path("mp4")
+        app = request.app
+        pause_preview(app)
+        try:
+            await asyncio.to_thread(camera.set_video_width, body.video_width)
+        finally:
+            resume_preview(app)
+
+        def _end() -> None:
+            pause_preview(app)
+            try:
+                camera.set_video_width(0)
+            finally:
+                resume_preview(app)
+
+        threading.Thread(target=rec.record_mp4, args=(path, body.duration_s),
+                         kwargs={"on_end": _end}, daemon=True, name="video-mp4").start()
     else:
-        return JSONResponse({"error": "format: ser | h264 | mjpeg"}, status_code=400)
+        request.app.state.recording = None
+        return JSONResponse({"error": "format: ser | mp4"}, status_code=400)
     return JSONResponse({"started": True, "format": body.format, "path": str(path)})
 
 

@@ -87,6 +87,10 @@ class CameraController:
         # pipeline (mesuré 2026-11-26 : 4K ~30 i/s au lieu de 43,8, crop
         # 1920×1080 ~105 au lieu de 137,6) ; picamera2 ne permet pas de s'en passer.
         self._raw_only: set[str] = set()
+        # Vidéo MP4 en cours : largeur maximale du flux main (0 = pleine
+        # taille). L'encodage H.264 est logiciel sur Pi 5 (pas d'encodeur
+        # matériel) : en 3856×2180 il ne tient que ~7,7 i/s.
+        self._video_width: int = 0
         # Orientation de l'image (Transform de libcamera, faite par le
         # capteur) : bit 0 miroir gauche-droite, bit 1 miroir haut-bas,
         # 3 = 180° ; gardée par capteur. L'IMX585 garde l'ordre RGGB dans les
@@ -95,7 +99,7 @@ class CameraController:
         from backend.config import read_state
         state = read_state()
         self.orientation: int = int(state.get("orientations", {}).get(self.profile.name, 0)) & 3
-        # Réglages ISP (flux "main" : aperçu, PNG, H264, JPEG AllSky ; pas le
+        # Réglages ISP (flux "main" : aperçu, PNG, MP4, JPEG AllSky ; pas le
         # RAW), mêmes bornes et défauts que Multicam ; gardés d'un démarrage à l'autre
         self.isp: dict = {**ISP_DEFAULTS, **{k: v for k, v in state.get("isp", {}).items() if k in ISP_DEFAULTS}}
 
@@ -170,11 +174,22 @@ class CameraController:
                 self._restart()
                 log.warning("Flux main %s", "réduit (capture RAW seule)" if self._raw_only else "rétabli")
 
+    def set_video_width(self, width: int) -> None:
+        """Largeur maximale du flux main pendant une vidéo MP4 (0 = pleine
+        taille) ; relance le flux seulement si la taille livrée change.
+        Jamais depuis le thread caméra de picamera2."""
+        with self._lock:
+            before = self._main_size(self.current_raw_mode)
+            self._video_width = max(0, int(width))
+            if self._main_size(self.current_raw_mode) != before and self._picam2 is not None:
+                self._restart()
+                log.info("Flux main %s pour la vidéo", self._main_size(self.current_raw_mode))
+
     def _main_size(self, mode: RawMode) -> tuple[int, int]:
         w, h = mode.delivered_size
-        if not self._raw_only or w <= self.RAW_ONLY_MAIN_WIDTH:
+        mw = self.RAW_ONLY_MAIN_WIDTH if self._raw_only else self._video_width
+        if not mw or w <= mw:
             return (w, h)
-        mw = self.RAW_ONLY_MAIN_WIDTH
         return (mw, max(2, round(mw * h / w / 2) * 2))
 
     def _configure(self, picam2) -> None:
