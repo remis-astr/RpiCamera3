@@ -19,6 +19,13 @@
  *               contraste y sont intégrés (affines, ils commutent avec le debayer).
  *
  * Compilation : voir Makefile (cibles jsk_accum_hal / jsk_tonemap_hal).
+ *
+ * Découpe en tranches de 32 lignes en GuardWithIf, jamais ShiftInwards (le
+ * défaut) : 1090 (binning) et 2180 (natif) ne sont pas multiples de 32, et
+ * ShiftInwards recalcule la dernière tranche en recouvrant la précédente.
+ * jsk_accum et jsk_blend écrivent EN PLACE : les ~30 dernières lignes
+ * recevaient l'opération deux fois (bande claire variable en bas de l'image
+ * JSK, 2026-11-29).
  */
 
 #include "Halide.h"
@@ -36,7 +43,7 @@ public:
     void generate() {
         Var x("x"), y("y"), yo("yo"), yi("yi");
         out(x, y) = acc(x, y) * a + cast<float>(frame(x, y)) * b - cast<float>(old(x, y)) * c;
-        out.split(y, yo, yi, 32).parallel(yo).vectorize(x, 8);
+        out.split(y, yo, yi, 32, TailStrategy::GuardWithIf).parallel(yo).vectorize(x, 8);
     }
 };
 
@@ -53,7 +60,7 @@ public:
         out(x, y) = lut(v, (y & 1) * 2 + (x & 1));
         lut.dim(0).set_min(0).set_extent(65536);
         lut.dim(1).set_min(0).set_extent(4);
-        out.split(y, yo, yi, 32).parallel(yo).vectorize(x, 8);
+        out.split(y, yo, yi, 32, TailStrategy::GuardWithIf).parallel(yo).vectorize(x, 8);
     }
 };
 
@@ -66,7 +73,7 @@ public:
     void generate() {
         Var x("x"), y("y"), yo("yo"), yi("yi");
         out(x, y) = x_in(x, y) * a + y_in(x, y) * b;
-        out.split(y, yo, yi, 32).parallel(yo).vectorize(x, 8);
+        out.split(y, yo, yi, 32, TailStrategy::GuardWithIf).parallel(yo).vectorize(x, 8);
     }
 };
 
