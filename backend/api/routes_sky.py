@@ -10,13 +10,18 @@ GET  /api/sky/overlay : tracé (constellations, étoiles, objets) à l'heure
 DELETE /api/sky : oublie la résolution (caméra déplacée).
 
 La résolution vaut pour le mode capteur où elle a été faite (même champ) ;
-un autre mode la rend « périmée » (tracé masqué).
+un autre mode la rend « périmée » (tracé masqué). Elle est gardée sur le
+disque (`sky_cal.json` dans le dossier des données) et rechargée au
+démarrage : la caméra est supposée fixe ; ✕ (DELETE) l'oublie.
 """
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 import math
 import time
+from pathlib import Path
 
 import numpy as np
 from fastapi import APIRouter, Request
@@ -27,6 +32,8 @@ from backend.api.routes_control import _camera_user
 from backend.astrometry import skycal, skyshot
 
 router = APIRouter(prefix="/api/sky")
+log = logging.getLogger(__name__)
+CAL_FILE = "sky_cal.json"
 
 TOTAL_EXPOSURE_S = 2.0
 MAX_FRAMES = 10
@@ -63,11 +70,43 @@ def _capture_and_solve(camera, wide: bool) -> dict | None:
     return cal
 
 
+def _cal_path(app) -> Path:
+    return Path(app.state.storage.base) / CAL_FILE
+
+
+def get_cal(app) -> dict | None:
+    """Résolution courante ; à la première demande après un démarrage, relue
+    sur le disque."""
+    if not hasattr(app.state, "sky_cal"):
+        cal = None
+        try:
+            cal = json.loads(_cal_path(app).read_text())
+            log.info("Résolution du ciel relue (%s)", _cal_path(app))
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError):
+            log.exception("Résolution du ciel illisible")
+        app.state.sky_cal = cal
+        app.state.sky_overlay = None
+    return app.state.sky_cal
+
+
 def set_cal(app, cal: dict | None) -> None:
     """Résolution courante, partagée par Capture et JSK (même caméra fixe) :
-    tracé de l'aperçu, de l'image JSK et du MP4 JSK."""
+    tracé de l'aperçu, de l'image JSK et du MP4 JSK. Écrite sur le disque
+    (None : fichier supprimé)."""
     app.state.sky_cal = cal
     app.state.sky_overlay = None
+    path = _cal_path(app)
+    try:
+        if cal is None:
+            path.unlink(missing_ok=True)
+        else:
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(cal))
+            tmp.replace(path)
+    except OSError:
+        log.exception("Résolution du ciel non enregistrée (%s)", path)
     jsk = getattr(app.state, "jsk", None)
     if jsk is not None:
         jsk.set_sky(cal)
@@ -93,7 +132,7 @@ async def solve(body: SolveBody, request: Request) -> JSONResponse:
 @router.get("/overlay")
 async def overlay(request: Request) -> JSONResponse:
     st = request.app.state
-    cal = getattr(st, "sky_cal", None)
+    cal = get_cal(request.app)
     if not cal:
         return JSONResponse({"solved": False})
     stale = bool(cal.get("raw_mode")) and cal.get("raw_mode") != st.camera.current_raw_mode.name

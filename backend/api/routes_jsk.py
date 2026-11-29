@@ -22,8 +22,9 @@ def _controller(request: Request) -> JSKController:
     if ctrl is None:
         ctrl = JSKController(request.app.state.storage)
         request.app.state.jsk = ctrl
-        cal = getattr(request.app.state, "sky_cal", None)
-        if cal:   # résolution faite depuis Capture avant la 1re visite de JSK
+        from backend.api.routes_sky import get_cal
+        cal = get_cal(request.app)
+        if cal:   # résolution déjà faite (Capture, ou relue sur le disque)
             ctrl.set_sky(cal)
     return ctrl
 
