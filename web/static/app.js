@@ -243,6 +243,8 @@ async function skySolve(prefix, path) {
   } catch (e) { $(prefix + "-res").textContent = "⚠ " + e; }
   btn.disabled = false;
 }
+$("jsk-sky-mp4").checked = skyStore.get("sky:jsk-mp4", "1") === "1";
+$("jsk-sky-mp4").addEventListener("change", (e) => skyStore.set("sky:jsk-mp4", e.target.checked ? "1" : "0"));
 skyLayer("preview-wrap", "preview", "sky");
 skyLayer("jsk-wrap", "jsk-image", "jsk-sky");
 $("sky-solve").addEventListener("click", () => skySolve("sky", "/api/sky/solve"));
@@ -1063,7 +1065,10 @@ async function jskRefresh() {
     const what = !s.mode ? "arrêté" : s.mode === "replay" ? "⏺ rendu SER" : s.recording ? "⏺ live, enregistrement" : "▶ aperçu (sans enregistrement)";
     $("jsk-status").textContent = `${what} — ${p.frames || 0}` +
       (p.total ? "/" + p.total : "") + ` frames` + (p.written ? `, ${p.written} écrites` : "") + (p.dropped ? ` (${p.dropped} sautées : encodeur occupé)` : "") +
-      (p.ms != null ? ` · ${p.ms} ms/image` : "") + (s.out ? ` → ${s.out}` : "");
+      (p.ms != null ? ` · ${p.ms} ms/image` : "") +
+      (s.recording || s.mode === "replay" ? ({ on: " · ✦ ciel dans le MP4", unsolved: " · ⚠ ciel non résolu : pas de constellations (✦ Résoudre)",
+        size: " · ⚠ ciel résolu dans un autre mode capteur : pas de constellations" }[s.sky_mp4] || "") : "") +
+      (s.out ? ` → ${s.out}` : "");
     $("jsk-live").textContent = s.mode === "live" && s.recording ? "⏸ Arrêter l'enregistrement" : "⏺ Enregistrer";
     if (jskBits() !== jskShownBits) jskShowWeights();   // 12 / 16 bits (ClearHDR, SER)
     // Image suivante seulement quand la précédente est arrivée : sur un Wi-Fi

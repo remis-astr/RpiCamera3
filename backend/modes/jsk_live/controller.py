@@ -123,24 +123,31 @@ class JSKController:
     SKY_LAYER_S = 10.0   # ciel : ~0,04° en 10 s, moins d'un pixel au 2,8 mm
 
     def _render_sky_layer(self, sky, size: tuple[int, int], unix_s: float) -> None:
-        """Fil à part : calque tracé sur un fond (1, 1, 1), réduit à ses pixels
-        (indices + couleurs). Mesuré en 3856×2180 : 300-400 ms — hors de la
-        boucle JSK, qui garde l'ancien calque en attendant."""
+        """Fil à part : calque tracé deux fois, sur fond noir et sur fond blanc,
+        d'où la transparence de chaque pixel (bords lissés des lignes et des
+        textes) : α = 1 − (blanc − noir)/255, couleur prémultipliée = noir.
+        Réduit à ses pixels (indices, α, couleur). Mesuré en 3856×2180 :
+        ~0,3-0,4 s par tracé — hors de la boucle JSK, qui garde l'ancien calque.
+        (Un seul tracé sur fond sombre recopié tel quel donnait un liseré noir.)"""
         try:
             w, h = size
-            canvas = np.ones((h, w, 3), np.uint8)
-            sky.draw(canvas, unix_s)
-            flat = canvas.reshape(-1, 3)
-            idx = np.flatnonzero((flat != 1).any(axis=1))
-            self._sky_layer = (sky, size, unix_s, idx, flat[idx].copy())
+            black = np.zeros((h, w, 3), np.uint8)
+            white = np.full((h, w, 3), 255, np.uint8)
+            sky.draw(black, unix_s)
+            sky.draw(white, unix_s)
+            fb, fw = black.reshape(-1, 3), white.reshape(-1, 3)
+            idx = np.flatnonzero((fb != 0).any(axis=1) | (fw != 255).any(axis=1))
+            b, wt = fb[idx].astype(np.float32), fw[idx].astype(np.float32)
+            alpha = np.clip(1.0 - (wt - b).max(axis=1, keepdims=True) / 255.0, 0.0, 1.0)
+            self._sky_layer = (sky, size, unix_s, idx, (1.0 - alpha), b)
         except Exception:
             log.exception("Calque du ciel JSK")
         finally:
             self._sky_rendering = False
 
     def _apply_sky(self, bgr: np.ndarray, unix_s: float) -> None:
-        """Incruste le ciel : seuls les pixels du calque sont recopiés (6 ms
-        médian, 15 ms au pire en 3856×2180 ; budget JSK < 150 ms/image). Le
+        """Incruste le ciel : seuls les pixels du calque sont mélangés (quelques
+        ms en 3856×2180, mesurées ci-dessous ; budget JSK < 150 ms/image). Le
         calque est refait toutes les 10 s dans un fil à part ; la toute
         première image après « Résoudre » peut sortir sans ciel."""
         sky = self._sky
@@ -153,8 +160,10 @@ class JSKController:
             self._sky_rendering = True
             threading.Thread(target=self._render_sky_layer, args=(sky, (w, h), unix_s),
                              daemon=True, name="jsk-sky-layer").start()
-        if fresh:
-            bgr.reshape(-1, 3)[lay[3]] = lay[4]
+        if fresh:   # mélange : image × (1 − α) + couleur prémultipliée
+            flat = bgr.reshape(-1, 3)
+            idx, keep, prem = lay[3], lay[4], lay[5]
+            flat[idx] = np.clip(flat[idx] * keep + prem + 0.5, 0, 255).astype(np.uint8)
 
     def _open_writer(self, w: int, h: int, fps: float) -> None:
         """MP4 H.264 encodé dans un fil à part (capture/mp4_writer.py). La
@@ -311,8 +320,9 @@ class JSKController:
         """JPEG de la dernière image traitée, encodé une fois par image.
         Pendant un enregistrement, l'aperçu cède la place à la vidéo : si
         l'encodeur MP4 a du travail en attente, on renvoie l'image d'aperçu
-        précédente (image d'aperçu sautée), et sinon on encode en demi-taille
-        (~4× moins cher que les 91 ms d'un JPEG 4K)."""
+        précédente (image d'aperçu sautée) ; en mode natif (≥ 3000 px), il est
+        encodé en demi-taille (~25 ms au lieu de ~90 ms). Binning et crops
+        gardent l'aperçu en pleine résolution (JPEG déjà bon marché)."""
         rgb = self.last_rgb
         if rgb is None:
             return None
@@ -322,7 +332,7 @@ class JSKController:
                 return self.last_jpeg
             if self._jpeg_for is not rgb:
                 img = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
-                if wr is not None:
+                if wr is not None and img.shape[1] >= 3000:
                     img = cv2.resize(img, (img.shape[1] // 2, img.shape[0] // 2), interpolation=cv2.INTER_AREA)
                 ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])
                 if ok:
@@ -364,7 +374,18 @@ class JSKController:
 
     def status(self) -> dict:
         p = self.processor
+        rgb = self.last_rgb
+        sky = self._sky
+        if not self.sky_mp4:
+            sky_state = "off"
+        elif sky is None:
+            sky_state = "unsolved"            # coché, mais aucune résolution
+        elif rgb is not None and tuple(sky.cal["image_size"]) != (rgb.shape[1], rgb.shape[0]):
+            sky_state = "size"                # résolu dans un autre mode capteur
+        else:
+            sky_state = "on"
         return {"mode": self.mode, "active": self.mode is not None, "recording": self.recording,
+                "sky_mp4": sky_state,
                 "progress": dict(self.progress),
                 "out": None if self.out_path is None else str(self.out_path.relative_to(self.storage.base)),
                 "params": {"accum_mode": p.accum_mode, "stack_count": p.stack_count,
