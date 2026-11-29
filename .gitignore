@@ -7,3 +7,4 @@ backend/halide/generated/
 native/platesolve/target/
 native/platesolve/minicam-platesolve
 native/platesolve/minicam-platesolve.new
+native/platesolve/build.log
