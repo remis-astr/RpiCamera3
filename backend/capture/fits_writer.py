@@ -26,7 +26,9 @@ def fits_black_level(meta, profile=None) -> int | None:
     return round(black16 / 2 ** (16 - meta.bits))
 
 
-def write_fits(data: np.ndarray, meta, black_level: int | None = None) -> bytes:
+def write_fits(data: np.ndarray, meta, black_level: int | None = None,
+               cards: list[str] | None = None) -> bytes:
+    """cards : cartes FITS de 80 caractères en plus (WCS, voir astrometry/fits_wcs)."""
     height, width = data.shape
     exp_s = meta.exposure_us / 1e6
     cards = [
@@ -49,6 +51,7 @@ def write_fits(data: np.ndarray, meta, black_level: int | None = None) -> bytes:
         f"INSTRUME= '{meta.sensor.upper():<8}'",
         f"BITDEPTH= {meta.bits:>20d} / sensor ADC bits, data not shifted",
         *([f"BLKLEVEL= {black_level:>20d} / [ADU] black level, data units"] if black_level is not None else []),
+        *(cards or []),
         "END     ",
     ]
     hdr = b"".join(c.ljust(80).encode("ascii") for c in cards)
@@ -59,7 +62,7 @@ def write_fits(data: np.ndarray, meta, black_level: int | None = None) -> bytes:
 
 
 def write_stack_fits(path, rgb: np.ndarray, full_scale: float = 65535.0,
-                     **header) -> None:
+                     cards: list[str] | None = None, **header) -> None:
     """Écrit un stack RGB linéaire en FITS float32 (3, H, W) normalisé [0,1].
 
     C'est la sortie « retraitable » des modes de stacking (Siril/PixInsight
@@ -83,4 +86,6 @@ def write_stack_fits(path, rgb: np.ndarray, full_scale: float = 65535.0,
     for key, val in header.items():
         if val is not None:
             h[key.upper()[:8]] = val
+    for c in cards or []:   # WCS (astrometry/fits_wcs) : cartes déjà formées
+        h.append(_fits.Card.fromstring(c), end=True)
     hdu.writeto(str(path), overwrite=True)

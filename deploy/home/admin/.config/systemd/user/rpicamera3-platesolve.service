@@ -1,0 +1,19 @@
+[Unit]
+Description=Rpicamera3 plate solving (index Skyshot gardé ouvert, arrêt après 5 min sans requête)
+Requires=rpicamera3-platesolve.socket
+After=rpicamera3-platesolve.socket
+
+[Service]
+Type=simple
+ExecStart=/home/admin/RpiCamera3/native/platesolve/minicam-platesolve
+Environment=MINICAM_PLATESOLVE_INDEX=/home/admin/.local/share/rpicamera3/skyshot/index
+Environment=MINICAM_PLATESOLVE_IDLE_S=300
+# Pi 5 de 4 Go : au-delà, le noyau tue le solveur seul, jamais la capture.
+# (A7S, 14/11 : 41 Mo médian, 290-400 Mo pendant une longue recherche ratée.)
+MemoryMax=500M
+MemorySwapMax=0
+# Priorité CPU plus basse que le backend (capture, empilement).
+CPUWeight=50
+Nice=5
+StandardOutput=journal
+StandardError=journal

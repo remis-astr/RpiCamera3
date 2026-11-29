@@ -118,7 +118,8 @@ class SaveBody(BaseModel):
 @router.post("/save")
 async def save(request: Request, body: SaveBody | None = None) -> JSONResponse:
     try:
-        return JSONResponse({"saved": _controller(request).save(tuple((body or SaveBody()).formats))})
+        # FITS : plate solving (quelques secondes) hors de la boucle d'événements
+        return JSONResponse({"saved": await asyncio.to_thread(_controller(request).save, tuple((body or SaveBody()).formats))})
     except RuntimeError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 

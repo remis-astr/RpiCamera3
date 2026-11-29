@@ -171,3 +171,32 @@ propre config), comme il rejoint aujourd'hui le Wi-Fi `MULTICAM`.
 Lien USB-gadget (`minicam-net-usb`), relais nftables vers la M8S
 (`m8s-forward`), DHCP USB. Ils ne servent que si la M8S ou un PC est relié
 en USB au Pi 5 ; à reprendre le jour où ce montage est utilisé.
+
+## Plate solving (Skyshot)
+
+Service Rust repris de Multicam-A7S (`native/platesolve`, Skyshot Solver
+Apache-2.0), démarré à la demande par son socket utilisateur, arrêté après
+5 min sans requête. Sert à Capture (✦ Résoudre, ciel sur l'aperçu), JSK
+(résolution, ciel sur l'image et dans le MP4), AllSky (étalonnage de séance,
+constellations sur la vidéo) et au WCS des FITS Live/Galaxy/JSK.
+
+```sh
+# Rust (une fois, sans root)
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path
+# Construction (~5 min sur Pi 5 ; plafonnée en mémoire, priorité basse)
+cd ~/RpiCamera3/native/platesolve
+systemd-run --user --wait --collect -p MemoryMax=1600M -p Nice=10 -p WorkingDirectory=$PWD \
+    /bin/sh -c 'PATH=$HOME/.cargo/bin:$PATH cargo build --release --locked -j3'
+cp target/release/minicam-platesolve .
+# Index « Full learned » (843 Mo, usage NON COMMERCIAL) → ~/.local/share/rpicamera3/skyshot
+sh install_index.sh
+# Unités utilisateur
+cp ~/RpiCamera3/deploy/home/admin/.config/systemd/user/rpicamera3-platesolve.* ~/.config/systemd/user/
+systemctl --user daemon-reload && systemctl --user enable --now rpicamera3-platesolve.socket
+# Test : .venv/bin/python -m tools.platesolve_test images*.fits
+```
+
+Mesures (2,8 mm, IMX585) : 2-3 s par résolution, 11 s la première après un
+démarrage (index lu sur le SSD). `deploy/etc/systemd/system/user@.service.d/`
+délègue le contrôleur mémoire, mais le plafond de 500 Mo n'est pas appliqué
+tant que `cgroup_enable=memory` manque à `cmdline.txt` (voir le fichier).

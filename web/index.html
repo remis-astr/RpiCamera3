@@ -131,6 +131,16 @@
         <button class="btn" data-capture="photo.png">Photo PNG</button>
         <button class="btn" data-capture="photo.fits">Photo FITS</button>
       </div>
+      <fieldset class="rec" id="sky-box">
+        <legend>Ciel (plate solving)</legend>
+        <div class="actions">
+          <button class="btn" id="sky-solve" title="Quelques images RAW (≈ 2 s de pose) moyennées puis résolues : centre, champ, rotation">✦ Résoudre</button>
+          <button class="btn" id="sky-forget" title="Oublier la résolution (caméra déplacée)" hidden>✕</button>
+        </div>
+        <label title="Objectif grand angle ou fisheye (ex. 2,8 mm) : projections fisheye permises"><input type="checkbox" id="sky-wide" checked> Grand angle / fisheye</label>
+        <label title="Constellations, étoiles brillantes et objets dessinés sur l'aperçu, suivis dans la rotation du ciel (caméra fixe)"><input type="checkbox" id="sky-show" checked> Tracer sur l'aperçu</label>
+        <p class="pa-note" id="sky-res"></p>
+      </fieldset>
       <fieldset class="rec">
         <legend>Enregistrement</legend>
         <label>Durée <input type="number" id="rec-duration" value="30" min="1"> s</label>
@@ -161,6 +171,7 @@
           <label><input type="checkbox" id="as-stretch"> Étirement auto de chaque vue</label>
           <label><input type="checkbox" id="as-fits"> FITS RAW en plus</label>
           <label title="Heure locale de prise, en bas à gauche de chaque vue (JPEG et MP4)"><input type="checkbox" id="as-stamp" checked> Date/heure incrustées</label>
+          <label title="Plate solving de la séance (champ large, 2,8 mm) puis constellations, étoiles brillantes et objets tracés sur la vidéo, à l'heure de chaque vue"><input type="checkbox" id="as-sky" checked> Constellations sur la vidéo</label>
           <label><input type="checkbox" id="as-video" checked> Vidéo MP4 en fin de séquence</label>
           <label>Cadence vidéo <input type="number" id="as-fps" value="25" min="5" max="60"> i/s</label>
           <label><input type="checkbox" id="as-cleanup"> Supprimer les JPEG après la vidéo</label>
@@ -397,6 +408,17 @@
       <div class="ctrl">
         <label title="Heure locale de prise de chaque image, en bas à gauche du MP4 (pas dans l'aperçu ni le PNG ; rejeu : seulement si le SER est horodaté)"><input type="checkbox" id="jsk-stamp" checked> MP4 : date/heure incrustées</label>
       </div>
+      <fieldset class="rec">
+        <legend>Ciel (plate solving)</legend>
+        <div class="actions">
+          <button class="btn" id="jsk-sky-solve" title="Résout l'image RAW empilée affichée (sans nouvelle pose) ; vaut aussi pour Capture">✦ Résoudre</button>
+          <button class="btn" id="jsk-sky-forget" title="Oublier la résolution (caméra déplacée)" hidden>✕</button>
+        </div>
+        <label title="Objectif grand angle ou fisheye (ex. 2,8 mm) : projections fisheye permises"><input type="checkbox" id="jsk-sky-wide" checked> Grand angle / fisheye</label>
+        <label title="Constellations, étoiles brillantes et objets dessinés sur l'image JSK affichée"><input type="checkbox" id="jsk-sky-show" checked> Tracer sur l'image</label>
+        <label title="Même tracé incrusté dans le MP4, à l'heure de chaque image (caméra fixe)"><input type="checkbox" id="jsk-sky-mp4"> Ciel dans le MP4</label>
+        <p class="pa-note" id="jsk-sky-res"></p>
+      </fieldset>
       <div class="actions">
         <button class="btn" id="jsk-preview" title="Traitement en direct sans enregistrer : pour régler">▶ Aperçu</button>
         <button class="btn" id="jsk-live" title="Enregistre le flux traité en MP4 (démarre le live si besoin)">⏺ Enregistrer</button>

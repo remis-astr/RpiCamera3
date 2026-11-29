@@ -316,7 +316,8 @@ class GalaxyController:
             from backend.capture.fits_writer import write_stack_fits
             fits_path = base.with_suffix(".fits")
             rgb = cv2.cvtColor(out_img, cv2.COLOR_BGR2RGB).astype(np.float32)
-            write_stack_fits(fits_path, rgb, full_scale=255.0, stackmod="galaxy")
+            from backend.astrometry.fits_wcs import solve_cards
+            write_stack_fits(fits_path, rgb, full_scale=255.0, cards=solve_cards(rgb), stackmod="galaxy")
             out["fits"] = str(fits_path.relative_to(self.storage.base))
         return out
 

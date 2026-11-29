@@ -29,6 +29,7 @@ from backend.api.routes_lucky import router as lucky_router
 from backend.api.routes_m8s import router as m8s_router
 from backend.api.routes_minicam import router as minicam_router
 from backend.api.routes_recording import router as recording_router
+from backend.api.routes_sky import router as sky_router
 from backend.api.routes_system import router as system_router
 from backend.api.routes_network import router as network_router
 from backend.api.routes_polar import router as polar_router
@@ -113,6 +114,7 @@ def create_app() -> FastAPI:
     app.include_router(m8s_router)
     app.include_router(gallery_router)
     app.include_router(recording_router)
+    app.include_router(sky_router)
     app.include_router(lucky_router)
     app.include_router(live_router)
     app.include_router(jsk_router)

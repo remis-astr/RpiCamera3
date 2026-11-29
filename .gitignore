@@ -4,3 +4,6 @@ __pycache__/
 backend/halide/build/
 backend/halide/generated/
 *.key
+native/platesolve/target/
+native/platesolve/minicam-platesolve
+native/platesolve/minicam-platesolve.new

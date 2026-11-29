@@ -451,3 +451,13 @@ body.night .vw-focus { background: rgba(10,0,0,0.88); border-color: #400; }
 #view-polar [hidden] { display: none !important; }
 #pa-mount-opts { margin-top: 0.4rem; }
 #pa-mount-opts input[type=number] { width: 4.5rem; }
+
+/* Ciel tracé sur l'aperçu (Capture) */
+.sky-svg { position: absolute; pointer-events: none; overflow: visible; z-index: 2; }
+.sky-svg polyline { fill: none; stroke: #4673a0; stroke-width: 1.2; opacity: 0.85; }
+.sky-svg text { font: 11px sans-serif; paint-order: stroke; stroke: #000; stroke-width: 2.5px; }
+.sky-svg .cn { fill: #8cbee6; font-size: 12px; letter-spacing: 0.04em; }
+.sky-svg .st { fill: #ffe6aa; } .sky-svg .ob { fill: #a0e696; }
+.sky-svg circle.st { fill: none; stroke: #ffe6aa; } .sky-svg circle.ob { fill: none; stroke: #a0e696; }
+body.night .sky-svg polyline { stroke: #702020; } body.night .sky-svg text, body.night .sky-svg circle { fill: #a03030; stroke: #000; }
+body.night .sky-svg circle { fill: none; stroke: #a03030; }

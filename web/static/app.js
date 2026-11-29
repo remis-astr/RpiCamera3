@@ -161,6 +161,97 @@ async function camPanelsRefresh() {
 }
 setInterval(camPanelsRefresh, 2000);
 
+// ── Ciel : plate solving (Capture, JSK), tracé sur l'image ───────────────
+// Une seule résolution, partagée par Capture et JSK (même caméra fixe). Le
+// serveur renvoie le tracé à l'heure actuelle en coordonnées 0-1 de
+// l'image ; il est dessiné en SVG par-dessus l'aperçu ou l'image JSK (le flux
+// n'est pas touché), rafraîchi toutes les 20 s (rotation du ciel).
+const skyStore = { get: (k, d) => { try { return localStorage.getItem(k) ?? d; } catch (e) { return d; } },
+                   set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} } };
+let skyData = null;
+const hms = (deg) => { const h = ((deg % 360) + 360) % 360 / 15; const m = (h % 1) * 60;
+  return `${Math.floor(h)}h${String(Math.floor(m)).padStart(2, "0")}m${String(Math.round((m % 1) * 60)).padStart(2, "0")}s`; };
+const dms = (deg) => { const a = Math.abs(deg), m = (a % 1) * 60;
+  return `${deg < 0 ? "−" : "+"}${Math.floor(a)}°${String(Math.floor(m)).padStart(2, "0")}′`; };
+function skyText(r) {
+  if (!r || !r.solved) return r && r.message ? r.message : "";
+  return `AD ${hms(r.ra)} · Déc ${dms(r.dec)} · champ ${Math.round(r.fov_deg)}° · ${Math.round(r.scale_arcsec)}″/px · `
+    + `${r.matches} étoiles (${r.frames} image${r.frames > 1 ? "s" : ""}, ${r.solve_s} s)`
+    + (r.stale ? " — ⚠ autre mode capteur : tracé masqué, résoudre à nouveau" : "");
+}
+const skyLayers = [];
+// Un calque SVG sur une image ; prefix : ids des contrôles (« sky » Capture, « jsk-sky » JSK)
+function skyLayer(wrapId, imgId, prefix) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.classList.add("sky-svg");
+  $(wrapId).appendChild(svg);
+  const show = $(prefix + "-show"), wide = $(prefix + "-wide");
+  show.checked = skyStore.get("sky:show:" + prefix, "1") === "1";
+  wide.checked = skyStore.get("sky:wide", "1") === "1";
+  const layer = {
+    prefix,
+    draw() {
+      const box = imageBox($(imgId), $(wrapId));
+      const on = show.checked && skyData && skyData.lines && box;
+      svg.style.display = on ? "" : "none";
+      if (!on) return;
+      Object.assign(svg.style, { left: box.x + "px", top: box.y + "px", width: box.w + "px", height: box.h + "px" });
+      svg.setAttribute("viewBox", `0 0 ${box.w} ${box.h}`);
+      const X = (v) => (v * box.w).toFixed(1), Y = (v) => (v * box.h).toFixed(1);
+      const esc = (t) => String(t).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+      const parts = skyData.lines.map((seg) => `<polyline points="${seg.map(([x, y]) => X(x) + "," + Y(y)).join(" ")}"/>`);
+      for (const [x, y, t] of skyData.names) parts.push(`<text class="cn" x="${X(x)}" y="${Y(y)}" text-anchor="middle">${esc(t)}</text>`);
+      for (const [cls, list, r] of [["st", skyData.stars, 2.5], ["ob", skyData.objects, 5]])
+        for (const [x, y, t] of list) parts.push(`<circle class="${cls}" cx="${X(x)}" cy="${Y(y)}" r="${r}"/>`
+          + `<text class="${cls}" x="${(x * box.w + r + 3).toFixed(1)}" y="${(y * box.h - r - 2).toFixed(1)}">${esc(t)}</text>`);
+      svg.innerHTML = parts.join("");
+    },
+  };
+  show.addEventListener("change", () => { skyStore.set("sky:show:" + prefix, show.checked ? "1" : "0"); layer.draw(); });
+  wide.addEventListener("change", () => { skyStore.set("sky:wide", wide.checked ? "1" : "0");
+    skyLayers.forEach((l) => { $(l.prefix + "-wide").checked = wide.checked; }); });
+  $(prefix + "-forget").addEventListener("click", async () => {
+    await api("/api/sky", { method: "DELETE" }); skyData = null; skyShowResult(""); skyDrawAll();
+  });
+  new ResizeObserver(() => layer.draw()).observe($(wrapId));
+  $(imgId).addEventListener("load", () => layer.draw());
+  skyLayers.push(layer);
+  return layer;
+}
+function skyDrawAll() { skyLayers.forEach((l) => l.draw()); }
+function skyShowResult(text) {
+  skyLayers.forEach((l) => { $(l.prefix + "-res").textContent = text; $(l.prefix + "-forget").hidden = !skyData; });
+}
+async function skyRefresh() {
+  try {
+    const r = await api("/api/sky/overlay");
+    skyData = r.solved ? r : null;
+    if (r.solved) skyShowResult(skyText(r)); else skyLayers.forEach((l) => { $(l.prefix + "-forget").hidden = true; });
+    skyDrawAll();
+  } catch (e) {}
+}
+// Résoudre : Capture pose de nouvelles images RAW ; JSK résout son empilement affiché
+async function skySolve(prefix, path) {
+  const btn = $(prefix + "-solve");
+  btn.disabled = true;
+  $(prefix + "-res").textContent = path.includes("jsk") ? "Résolution de l'empilement…" : "Pose et résolution…";
+  try {
+    const r = await api(path, { method: "POST", headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({ wide: $(prefix + "-wide").checked }) });
+    if (r.solved) { await skyRefresh(); $(prefix + "-res").textContent = skyText(r); }
+    else $(prefix + "-res").textContent = r.error ? "⚠ " + r.error : "✗ " + r.message;
+  } catch (e) { $(prefix + "-res").textContent = "⚠ " + e; }
+  btn.disabled = false;
+}
+skyLayer("preview-wrap", "preview", "sky");
+skyLayer("jsk-wrap", "jsk-image", "jsk-sky");
+$("sky-solve").addEventListener("click", () => skySolve("sky", "/api/sky/solve"));
+$("jsk-sky-solve").addEventListener("click", () => skySolve("jsk-sky", "/api/jsk/solve"));
+setInterval(() => {
+  if ($("view-capture").classList.contains("active") || $("view-jsk").classList.contains("active")) skyRefresh();
+}, 20000);
+skyRefresh(); setTimeout(skyDrawAll, 2000);
+
 // ── Balance des blancs (gains ISP rouge/bleu, au centième) ─────────────
 // Curseur pour le gros réglage, champ numérique pour le fin (flèches ou
 // saisie, pas de 0,01) : les deux restent synchronisés.
@@ -428,6 +519,7 @@ function allskyParams(interval) {
     stretch: $("as-stretch").checked, save_fits: $("as-fits").checked,
     video: $("as-video").checked, video_fps: Math.round(num("as-fps")) || 25,
     cleanup_jpegs: $("as-cleanup").checked, timestamp: $("as-stamp").checked,
+    constellations: $("as-sky").checked,
   };
 }
 async function refreshRecStatus() {
@@ -438,8 +530,11 @@ async function refreshRecStatus() {
       let t = (s.active ? "● enreg. " : "terminé : ") + `${s.frames || 0} vues`;
       if (s.kind === "allsky") {
         t += ` · gain ${s.gain}` + (s.mean != null ? ` · luminosité ${Math.round(s.mean * 100)} % (cible ${Math.round(s.target * 100)} %)` : "");
+        const k = s.sky;
+        if (k) t += k.calibrated ? ` · ✦ ciel résolu (${k.fov_deg}°, ${k.stars} étoiles)`
+                                 : k.busy ? " · ✦ résolution du ciel…" : k.tries ? ` · ✦ ciel non résolu (${k.tries} essai(s))` : "";
         const v = s.video;
-        if (v) t += v.running ? " · 🎞 assemblage de la vidéo…" : v.ok ? ` · 🎞 vidéo ${v.frames} vues, ${v.seconds} s` : ` · ⚠ vidéo : ${v.error}`;
+        if (v) t += v.running ? " · 🎞 assemblage de la vidéo…" : v.ok ? ` · 🎞 vidéo ${v.frames} vues, ${v.seconds} s` + (v.sky ? ` (${v.sky})` : "") : ` · ⚠ vidéo : ${v.error}`;
       } else if (s.gain) t += ` gain ${s.gain}`;
       if (s.session_id) t += ` [${s.session_id}]`;
       $("rec-status").textContent = t;
@@ -462,8 +557,8 @@ $("as-assemble").addEventListener("click", async () => {
   $("rec-status").textContent = `🎞 assemblage de ${sid}…`;
   const r = await api("/api/record/allsky/video", { method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ session_id: sid, video_fps: Math.round(parseFloat($("as-fps").value)) || 25,
-                           cleanup_jpegs: $("as-cleanup").checked }) });
-  $("rec-status").textContent = r.error ? "⚠ " + r.error : `🎞 vidéo ${r.frames} vues (${r.seconds} s) → ${r.path}`;
+                           cleanup_jpegs: $("as-cleanup").checked, constellations: $("as-sky").checked }) });
+  $("rec-status").textContent = r.error ? "⚠ " + r.error : `🎞 vidéo ${r.frames} vues (${r.seconds} s)` + (r.sky ? ` — ${r.sky}` : "") + ` → ${r.path}`;
   loadAllskySessions();
 });
 setInterval(refreshRecStatus, 2000);
@@ -930,6 +1025,7 @@ function jskParams() {
     b_gain: jskGainClamp(parseFloat($("jsk-b-v").value) || 1),
     contrast: parseFloat($("jsk-ct").value),
     timestamp: $("jsk-stamp").checked,
+    sky_mp4: $("jsk-sky-mp4").checked,
   };
 }
 async function jskPost(path, body) {
@@ -951,7 +1047,7 @@ $("jsk-save-png").addEventListener("click", () => jskPost("save", { formats: ["p
 $("jsk-save-fits").addEventListener("click", () => jskPost("save", { formats: ["fits"] }));
 $("jsk-stop").addEventListener("click", () => jskPost("stop"));
 // Réglages à chaud pendant le live (sans redémarrer)
-["jsk-acc","jsk-ema-on","jsk-ea","jsk-lv","jsk-bg","jsk-dn","jsk-sc","jsk-ds","jsk-col","jsk-stamp", ...JSK_COLOR].forEach((id) =>
+["jsk-acc","jsk-ema-on","jsk-ea","jsk-lv","jsk-bg","jsk-dn","jsk-sc","jsk-ds","jsk-col","jsk-stamp","jsk-sky-mp4", ...JSK_COLOR].forEach((id) =>
   $(id).addEventListener("change", () => jskPost("config", jskParams())));
 const jskPick = wireBrowse("jsk", { title: "Vidéo SER à rendre (JSK)", exts: [".ser"] });
 $("jsk-replay").addEventListener("click", () => {
@@ -966,7 +1062,7 @@ async function jskRefresh() {
     const p = s.progress || {};
     const what = !s.mode ? "arrêté" : s.mode === "replay" ? "⏺ rendu SER" : s.recording ? "⏺ live, enregistrement" : "▶ aperçu (sans enregistrement)";
     $("jsk-status").textContent = `${what} — ${p.frames || 0}` +
-      (p.total ? "/" + p.total : "") + ` frames` + (p.written ? `, ${p.written} écrites` : "") +
+      (p.total ? "/" + p.total : "") + ` frames` + (p.written ? `, ${p.written} écrites` : "") + (p.dropped ? ` (${p.dropped} sautées : encodeur occupé)` : "") +
       (p.ms != null ? ` · ${p.ms} ms/image` : "") + (s.out ? ` → ${s.out}` : "");
     $("jsk-live").textContent = s.mode === "live" && s.recording ? "⏸ Arrêter l'enregistrement" : "⏺ Enregistrer";
     if (jskBits() !== jskShownBits) jskShowWeights();   // 12 / 16 bits (ClearHDR, SER)

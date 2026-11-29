@@ -88,6 +88,7 @@ class AllSkyConfig:
     video_fps: int = 25
     cleanup_jpegs: bool = False      # supprimer les JPEG une fois la vidéo réussie
     timestamp: bool = True           # date/heure de prise incrustées dans chaque vue (JPEG → MP4)
+    constellations: bool = True      # étalonnage astrométrique de la séance + ciel tracé sur la vidéo
 
 
 def _stretch_bgr(img: np.ndarray) -> np.ndarray:
@@ -100,33 +101,82 @@ def _stretch_bgr(img: np.ndarray) -> np.ndarray:
 
 
 def assemble_video(session_dir: Path, out_path: Path, fps: int = 25,
-                   cleanup: bool = False) -> dict:
+                   cleanup: bool = False, sky: bool = False) -> dict:
     """Vidéo MP4 (H.264, yuv420p : lisible partout) des JPEG d'une session,
-    dans l'ordre des noms (horodatés + index). Supprime les JPEG si demandé
-    ET si la vidéo est bien écrite."""
+    dans l'ordre des noms (horodatés + index). sky : constellations, étoiles
+    et objets tracés sur chaque vue à son heure, si la séance est étalonnée
+    (étalonnage fait ici au besoin, séance passée comprise). Supprime les
+    JPEG si demandé ET si la vidéo est bien écrite."""
     import subprocess
 
-    jpgs = sorted(session_dir.glob("*.jpg"))
+    jpgs = sorted(session_dir.glob("[0-9]*.jpg"))
     if len(jpgs) < 2:
         return {"ok": False, "error": f"{len(jpgs)} image(s) : rien à assembler"}
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(int(fps)),
-           "-pattern_type", "glob", "-i", str(session_dir / "*.jpg"),
-           "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264",
+    enc = ["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264",
            "-pix_fmt", "yuv420p", "-crf", "20", str(out_path)]
+    overlay, sky_info = None, None
+    if sky:
+        from backend.astrometry import skycal, skyshot
+        try:
+            cal = skycal.ensure(session_dir)
+        except skyshot.SolverUnavailable as e:
+            cal, sky_info = None, f"plate solving indisponible : {e}"
+        if cal:
+            overlay = skycal.SkyOverlay(cal)
+            sky_info = "ciel tracé"
+        elif sky_info is None:
+            sky_info = "séance non étalonnée (ciel non résolu) : vidéo sans tracé"
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+        if overlay is None:
+            cmd = ["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(int(fps)),
+                   "-pattern_type", "glob", "-i", str(session_dir / "[0-9]*.jpg"), *enc]
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+            rc, err = r.returncode, r.stderr
+        else:
+            rc, err = _assemble_with_sky(jpgs, overlay, fps, enc)
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": "ffmpeg : délai dépassé"}
-    if r.returncode != 0 or not out_path.exists():
-        return {"ok": False, "error": (r.stderr or "ffmpeg en échec").strip()[-300:]}
+    if rc != 0 or not out_path.exists():
+        return {"ok": False, "error": (err or "ffmpeg en échec").strip()[-300:]}
     removed = 0
     if cleanup:
         for j in jpgs:
             j.unlink(missing_ok=True)
             removed += 1
     return {"ok": True, "frames": len(jpgs), "path": str(out_path), "removed_jpegs": removed,
-            "seconds": round(len(jpgs) / max(int(fps), 1), 1)}
+            "seconds": round(len(jpgs) / max(int(fps), 1), 1), "sky": sky_info}
+
+
+def _assemble_with_sky(jpgs: list[Path], overlay, fps: int, enc: list[str]) -> tuple[int, str]:
+    """Vues décodées, ciel tracé à l'heure de chacune, envoyées brutes à ffmpeg."""
+    import subprocess
+
+    from backend.astrometry.skycal import frame_time
+
+    first = cv2.imread(str(jpgs[0]))
+    h, w = first.shape[:2]
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24",
+           "-s", f"{w}x{h}", "-framerate", str(int(fps)), "-i", "-", *enc]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        for p in jpgs:
+            img = cv2.imread(str(p))
+            if img is None:
+                continue
+            if img.shape[:2] != (h, w):
+                img = cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA)
+            overlay.draw(img, frame_time(p))
+            proc.stdin.write(img.tobytes())
+        proc.stdin.close()
+        err = proc.stderr.read().decode(errors="replace")
+        return proc.wait(timeout=600), err
+    except BrokenPipeError:
+        err = proc.stderr.read().decode(errors="replace")
+        return proc.wait(timeout=60) or 1, err
+    except Exception:
+        proc.kill()
+        raise
 
 
 class AllSkySession:
@@ -149,6 +199,7 @@ class AllSkySession:
         self.video_dir = video_dir
         self.video: dict | None = None    # état de l'assemblage vidéo
         self.last_mean: float | None = None
+        self.skycal = None                # LiveCalibrator de la séance (option constellations)
 
     def _adjust_gain(self, session: TimelapseSession) -> None:
         if self.config.gain_mode != "auto" or self.last_mean is None:
@@ -173,10 +224,27 @@ class AllSkySession:
         self.last_mean = self.controller.measure_mean(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
         if self.config.stretch:
             img = _stretch_bgr(img)
+        if self.config.constellations:
+            self._calibrate(img, t_shot)
         if self.config.timestamp:
             draw_timestamp(img, t_shot)
         ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, self.session.config.jpeg_quality])
         return buf.tobytes()
+
+    def _calibrate(self, img: np.ndarray, t: float) -> None:
+        """Vue propre (avant l'heure incrustée) → étalonnage de la séance en
+        arrière-plan, jusqu'à réussir (voir skycal.LiveCalibrator)."""
+        st = self.session.state
+        if not st.session_dir:
+            return
+        try:
+            from backend.astrometry import skycal
+            d = Path(st.session_dir)
+            if self.skycal is None or self.skycal.session_dir != d:
+                self.skycal = skycal.LiveCalibrator(d)
+            self.skycal.on_frame(st.frame_count, img, t)
+        except Exception:
+            log.exception("[AllSky] étalonnage")
 
     def _finish(self, session: TimelapseSession) -> None:
         if not self.config.video or self.video_dir is None:
@@ -185,7 +253,8 @@ class AllSkySession:
         self.video = {"running": True}
         out = self.video_dir / f"allsky_{sid}.mp4"
         self.video = {"running": False, **assemble_video(Path(session.state.session_dir), out,
-                                                          self.config.video_fps, self.config.cleanup_jpegs)}
+                                                          self.config.video_fps, self.config.cleanup_jpegs,
+                                                          sky=self.config.constellations)}
         log.info("[AllSky] vidéo : %s", self.video)
 
     def start(self):

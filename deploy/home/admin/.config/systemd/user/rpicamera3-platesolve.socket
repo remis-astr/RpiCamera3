@@ -1,0 +1,9 @@
+[Unit]
+Description=Rpicamera3 plate solving socket (démarre le service Skyshot à la demande)
+
+[Socket]
+ListenStream=%t/rpicamera3-platesolve.sock
+SocketMode=0600
+
+[Install]
+WantedBy=sockets.target

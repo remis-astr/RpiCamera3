@@ -68,12 +68,14 @@ class AllSkyBody(BaseModel):
     video_fps: int = Field(25, ge=5, le=60)
     cleanup_jpegs: bool = False
     timestamp: bool = True              # date/heure incrustées dans chaque vue
+    constellations: bool = True         # étalonnage de la séance + ciel tracé sur la vidéo
 
 
 class AllSkyVideoBody(BaseModel):
     session_id: str
     video_fps: int = Field(25, ge=5, le=60)
     cleanup_jpegs: bool = False
+    constellations: bool = True         # ciel tracé (séance étalonnée au besoin)
 
 
 @router.post("/video")
@@ -207,6 +209,7 @@ async def recording_status(request: Request) -> JSONResponse:
         info["mean"] = None if r.last_mean is None else round(r.last_mean, 3)
         info["target"] = r.config.mean_target
         info["video"] = r.video
+        info["sky"] = r.skycal.state() if r.skycal is not None else None
     return JSONResponse(info)
 
 
@@ -222,7 +225,7 @@ async def allsky_video(body: AllSkyVideoBody, request: Request) -> JSONResponse:
         return JSONResponse({"error": "session introuvable"}, status_code=404)
     out = storage._dated("videos") / f"allsky_{body.session_id}_{body.video_fps}fps.mp4"
     res = await asyncio.get_event_loop().run_in_executor(
-        None, assemble_video, d, out, body.video_fps, body.cleanup_jpegs)
+        None, assemble_video, d, out, body.video_fps, body.cleanup_jpegs, body.constellations)
     if not res["ok"]:
         return JSONResponse({"error": res["error"]}, status_code=400)
     res["path"] = str(out.relative_to(storage.base))

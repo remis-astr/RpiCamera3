@@ -22,6 +22,9 @@ def _controller(request: Request) -> JSKController:
     if ctrl is None:
         ctrl = JSKController(request.app.state.storage)
         request.app.state.jsk = ctrl
+        cal = getattr(request.app.state, "sky_cal", None)
+        if cal:   # résolution faite depuis Capture avant la 1re visite de JSK
+            ctrl.set_sky(cal)
     return ctrl
 
 
@@ -42,6 +45,7 @@ class JSKParams(BaseModel):
     b_gain: float | None = Field(None, ge=0.5, le=2.0)
     contrast: float | None = Field(None, ge=0.5, le=2.0)
     timestamp: bool | None = None   # date/heure incrustées dans le MP4
+    sky_mp4: bool | None = None     # ciel résolu incrusté dans le MP4
 
 
 class LiveBody(JSKParams):
@@ -51,6 +55,31 @@ class LiveBody(JSKParams):
 
 class RecordBody(BaseModel):
     on: bool
+
+
+class SkySolveBody(BaseModel):
+    wide: bool = True
+
+
+@router.post("/solve")
+async def solve_sky(body: SkySolveBody, request: Request) -> JSONResponse:
+    """Résout l'empilement JSK affiché (sans nouvelle pose) ; la résolution
+    devient celle de Capture aussi (même caméra fixe)."""
+    from backend.api.routes_sky import _summary, set_cal
+    from backend.astrometry import skyshot
+    ctrl = _controller(request)
+    try:
+        cal = await asyncio.to_thread(ctrl.solve_sky, body.wide)
+    except RuntimeError as e:
+        return JSONResponse({"error": str(e)}, status_code=409)
+    except skyshot.SolverUnavailable as e:
+        return JSONResponse({"error": str(e)}, status_code=503)
+    if not cal:
+        return JSONResponse({"solved": False, "message": "ciel non résolu : empiler plus d'images, "
+                             "vérifier la mise au point" + ("" if body.wide else ", ou cocher « grand angle »")})
+    cal["raw_mode"] = request.app.state.camera.current_raw_mode.name if ctrl.mode == "live" else None
+    await asyncio.to_thread(set_cal, request.app, cal)
+    return JSONResponse(_summary(cal, False))
 
 
 class SaveBody(BaseModel):
@@ -94,7 +123,8 @@ async def record(body: RecordBody, request: Request) -> JSONResponse:
 @router.post("/save")
 async def save(body: SaveBody, request: Request) -> JSONResponse:
     try:
-        return JSONResponse({"saved": _controller(request).save(tuple(body.formats))})
+        # FITS : plate solving (quelques secondes) hors de la boucle d'événements
+        return JSONResponse({"saved": await asyncio.to_thread(_controller(request).save, tuple(body.formats))})
     except RuntimeError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 

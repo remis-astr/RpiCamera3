@@ -288,7 +288,8 @@ class LiveStackController:
             fits_path = base.with_suffix(".fits")
             # Échelle d'entrée : [0,65535] en live (MSB ×16), ÷16/bl_scale en rejeu
             full = 65535.0 if self.engine_name == "multicam" else 65535.0 * self.bl_scale / 16.0
-            write_stack_fits(fits_path, rgb, full_scale=full,
+            from backend.astrometry.fits_wcs import solve_cards
+            write_stack_fits(fits_path, rgb, full_scale=full, cards=solve_cards(rgb),
                              nstack=self.progress["stacked"], stackmod="live")
             out["fits"] = str(fits_path.relative_to(self.storage.base))
         return out

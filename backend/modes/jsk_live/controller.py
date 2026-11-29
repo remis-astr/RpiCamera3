@@ -50,6 +50,11 @@ class JSKController:
         self.last_rgb: np.ndarray | None = None   # dernière image traitée (PNG)
         self._last_meta = None                    # FrameMeta caméra (en-tête FITS)
         self.timestamp = True                     # date/heure incrustées dans le MP4
+        self.sky_mp4 = False                      # ciel (constellations…) incrusté dans le MP4
+        self._sky = None                          # SkyOverlay de la résolution courante
+        self._sky_layer = None                    # calque du ciel mis en cache (voir _apply_sky)
+        self._sky_collect = None                  # images RAW recueillies pour « Résoudre » en direct
+        self._sky_rendering = False               # calque du ciel en cours de tracé (fil à part)
 
     def configure(self, **kwargs) -> None:
         p = self.processor
@@ -59,14 +64,111 @@ class JSKController:
         if any(k in kwargs for k in ("color_enabled", "r_gain", "g_gain", "b_gain", "contrast")):
             p.set_color(**{k: kwargs[k] for k in ("color_enabled", "r_gain", "g_gain", "b_gain", "contrast")
                            if k in kwargs and kwargs[k] is not None})
+        if kwargs.get("sky_mp4") is not None:
+            self.sky_mp4 = bool(kwargs["sky_mp4"])
+
+    # ── Ciel : plate solving de l'empilement, tracé dans le MP4 ──────────
+    SKY_FRAMES_S = 2.0    # pose totale recueillie pour « Résoudre » en direct
+    SKY_FRAMES_MAX = 10
+
+    def _collect_sky(self, arr: np.ndarray, meta) -> None:
+        """Boucle live : ajoute l'image RAW à la collecte de « Résoudre »."""
+        c = self._sky_collect
+        if c is None or c["done"].is_set():
+            return
+        a = arr.astype(np.float32)
+        c["acc"] = a if c["acc"] is None else c["acc"] + a
+        c["k"] += 1
+        if c["k"] >= c["n"]:
+            c["done"].set()
+
+    def _live_raw_for_sky(self) -> tuple[np.ndarray | None, int]:
+        """En direct : moyenne de ~2 s d'images RAW prises dans le flux JSK
+        (10 au plus), indépendante des réglages d'empilement (une fenêtre
+        d'une image de 0,2 s est trop bruitée pour un champ de 150°)."""
+        m = self._last_meta
+        exp_s = max(1e-4, getattr(m, "exposure_us", 100_000) / 1e6)
+        n = max(1, min(self.SKY_FRAMES_MAX, int(np.ceil(self.SKY_FRAMES_S / exp_s))))
+        c = {"n": n, "k": 0, "acc": None, "done": threading.Event()}
+        self._sky_collect = c
+        try:
+            c["done"].wait(timeout=n * exp_s * 3 + 10)
+        finally:
+            self._sky_collect = None
+        return (None, 0) if c["acc"] is None else (c["acc"] / c["k"], c["k"])
+
+    def solve_sky(self, wide: bool = True) -> dict | None:
+        """Résout le ciel de JSK → étalonnage (voir astrometry/skycal), ou None.
+        En direct : ~2 s d'images RAW recueillies dans le flux ; sinon (rejeu
+        terminé, arrêt) : l'image RAW empilée affichée. Bayer pleine résolution
+        réduit 2×2 (somme des 4 couleurs) puis médiane 3×3 (pixels chauds)."""
+        from backend.astrometry import skycal
+        raw, n_used = self._live_raw_for_sky() if self.mode == "live" else (None, 0)
+        if raw is None:
+            raw, n_used = self.processor.current_raw_mean(), self.processor.stack_count
+        if raw is None:
+            raise RuntimeError("aucune image : lancer l'aperçu")
+        h, w = raw.shape
+        cal = skycal.solve_gray(skycal.raw_gray(raw), time.time(), (w, h), wide=wide)
+        if cal:
+            cal["averaged"] = n_used
+        return cal
+
+    def set_sky(self, cal: dict | None) -> None:
+        """Résolution partagée (JSK ou Capture : même caméra fixe)."""
+        from backend.astrometry import skycal
+        self._sky = skycal.SkyOverlay(cal) if cal else None
+        self._sky_layer = None
+
+    SKY_LAYER_S = 10.0   # ciel : ~0,04° en 10 s, moins d'un pixel au 2,8 mm
+
+    def _render_sky_layer(self, sky, size: tuple[int, int], unix_s: float) -> None:
+        """Fil à part : calque tracé sur un fond (1, 1, 1), réduit à ses pixels
+        (indices + couleurs). Mesuré en 3856×2180 : 300-400 ms — hors de la
+        boucle JSK, qui garde l'ancien calque en attendant."""
+        try:
+            w, h = size
+            canvas = np.ones((h, w, 3), np.uint8)
+            sky.draw(canvas, unix_s)
+            flat = canvas.reshape(-1, 3)
+            idx = np.flatnonzero((flat != 1).any(axis=1))
+            self._sky_layer = (sky, size, unix_s, idx, flat[idx].copy())
+        except Exception:
+            log.exception("Calque du ciel JSK")
+        finally:
+            self._sky_rendering = False
+
+    def _apply_sky(self, bgr: np.ndarray, unix_s: float) -> None:
+        """Incruste le ciel : seuls les pixels du calque sont recopiés (6 ms
+        médian, 15 ms au pire en 3856×2180 ; budget JSK < 150 ms/image). Le
+        calque est refait toutes les 10 s dans un fil à part ; la toute
+        première image après « Résoudre » peut sortir sans ciel."""
+        sky = self._sky
+        h, w = bgr.shape[:2]
+        if sky is None or tuple(sky.cal["image_size"]) != (w, h):
+            return   # autre taille d'image (SER d'un autre mode) : pas de tracé faux
+        lay = self._sky_layer
+        fresh = lay is not None and lay[0] is sky and lay[1] == (w, h)
+        if (not fresh or abs(unix_s - lay[2]) > self.SKY_LAYER_S) and not self._sky_rendering:
+            self._sky_rendering = True
+            threading.Thread(target=self._render_sky_layer, args=(sky, (w, h), unix_s),
+                             daemon=True, name="jsk-sky-layer").start()
+        if fresh:
+            bgr.reshape(-1, 3)[lay[3]] = lay[4]
 
     def _open_writer(self, w: int, h: int, fps: float) -> None:
+        """MP4 H.264 encodé dans un fil à part (capture/mp4_writer.py). La
+        vidéo ne perd jamais une image traitée : si l'encodeur prend du retard,
+        la boucle l'attend, et c'est l'APERÇU qui saute des images (jpeg())."""
+        from backend.capture.mp4_writer import ThreadedMp4Writer
         self.out_path = self.storage.video_path("mp4")
-        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-        self._writer = cv2.VideoWriter(str(self.out_path), fourcc, max(1.0, fps), (w, h))
-        if not self._writer.isOpened():
+        self.progress["dropped"] = 0
+        try:
+            self._writer = ThreadedMp4Writer(str(self.out_path), w, h, fps, crf=18, drop=False,
+                                             on_timing=lambda ms: self._smooth("enc_ms", ms))
+        except Exception:
             self._writer = None
-            log.error("VideoWriter JSK non ouvert (%s)", self.out_path)
+            log.exception("MP4 JSK non ouvert (%s)", self.out_path)
 
     def _close_writer(self) -> None:
         if self._writer is not None:
@@ -91,20 +193,31 @@ class JSKController:
     def _live_loop(self, camera) -> None:
         stop = self._stop   # signal propre à CETTE exécution (voir _reset)
         try:
+            t_loop = time.perf_counter()
             while not stop.is_set():
+                t_cap = time.perf_counter()
                 arr, meta = camera.capture_raw_array()
                 self._last_meta = meta
                 t0 = time.perf_counter()
+                self._collect_sky(arr, meta)
                 self.processor.add_raw_frame(arr)
                 self.progress["frames"] += 1
                 rgb = self.processor.process_current()
                 self._timing(t0)
+                t_out = time.perf_counter()
                 if rgb is not None:
                     if self.recording and self._writer is None:
                         self._open_writer(rgb.shape[1], rgb.shape[0], self._fps)
                     elif not self.recording and self._writer is not None:
                         self._close_writer()   # MP4 finalisé, l'aperçu continue
                     self._emit(rgb, meta.wall_time)
+                t_end = time.perf_counter()
+                # Où passe le temps d'une image (lissé) : attente de l'image
+                # RAW (capteur + copie), traitement (ms), écriture MP4, cadence
+                self._smooth("cap_ms", (t0 - t_cap) * 1000)
+                self._smooth("out_ms", (t_end - t_out) * 1000)
+                self._smooth("period_ms", (t_end - t_loop) * 1000)
+                t_loop = t_end
         except Exception:
             log.exception("Boucle JSK interrompue")
         finally:
@@ -163,9 +276,11 @@ class JSKController:
 
     def _timing(self, t0: float) -> None:
         """Temps de traitement par image (accumulation → RGB), lissé."""
-        ms = (time.perf_counter() - t0) * 1000
-        prev = self.progress.get("ms")
-        self.progress["ms"] = round(ms if prev is None else 0.9 * prev + 0.1 * ms, 1)
+        self._smooth("ms", (time.perf_counter() - t0) * 1000)
+
+    def _smooth(self, key: str, ms: float) -> None:
+        prev = self.progress.get(key)
+        self.progress[key] = round(ms if prev is None else 0.9 * prev + 0.1 * ms, 1)
 
     # ── Écriture vidéo + aperçu ──────────────────────────────────────────
     def set_recording(self, on: bool) -> None:
@@ -181,20 +296,35 @@ class JSKController:
         self.last_rgb = rgb
         if self._writer is not None:
             bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+            if self.sky_mp4 and unix_s:
+                self._apply_sky(bgr, unix_s)
             if self.timestamp and unix_s:
                 draw_timestamp(bgr, unix_s)
-            self._writer.write(bgr)
-            self.progress["written"] += 1
+            t_w = time.perf_counter()
+            if self._writer.write(bgr):   # encodage dans le fil du MP4 (enc_ms) ; attend si file pleine
+                self.progress["written"] += 1
+            else:
+                self.progress["dropped"] = self.progress.get("dropped", 0) + 1
+            self._smooth("wait_ms", (time.perf_counter() - t_w) * 1000)   # attente de l'encodeur
 
     def jpeg(self) -> bytes | None:
-        """JPEG de la dernière image traitée, encodé une fois par image."""
+        """JPEG de la dernière image traitée, encodé une fois par image.
+        Pendant un enregistrement, l'aperçu cède la place à la vidéo : si
+        l'encodeur MP4 a du travail en attente, on renvoie l'image d'aperçu
+        précédente (image d'aperçu sautée), et sinon on encode en demi-taille
+        (~4× moins cher que les 91 ms d'un JPEG 4K)."""
         rgb = self.last_rgb
         if rgb is None:
             return None
+        wr = self._writer
         with self._lock:
+            if wr is not None and wr.busy and self.last_jpeg is not None:
+                return self.last_jpeg
             if self._jpeg_for is not rgb:
-                ok, buf = cv2.imencode(".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR),
-                                       [cv2.IMWRITE_JPEG_QUALITY, 85])
+                img = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+                if wr is not None:
+                    img = cv2.resize(img, (img.shape[1] // 2, img.shape[0] // 2), interpolation=cv2.INTER_AREA)
+                ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])
                 if ok:
                     self.last_jpeg, self._jpeg_for = buf.tobytes(), rgb
             return self.last_jpeg
@@ -224,7 +354,10 @@ class JSKController:
                 hcg=getattr(m, "hcg", None), e_per_unit=getattr(m, "e_per_unit", None),
                 bayer=getattr(m, "bayer", "RGGB"), sensor=getattr(m, "sensor", "imx585"), bits=bits)
             path = self.storage.stack_path("jsk", "fits")
-            path.write_bytes(write_fits(true_values(raw, bits), meta,
+            from backend.astrometry.fits_wcs import solve_cards
+            # Bayer pleine résolution : la réduction 2×2 de solve_cards en fait la somme
+            cards = solve_cards(raw, bayer=True)
+            path.write_bytes(write_fits(true_values(raw, bits), meta, cards=cards,
                                         black_level=round(self.processor.black) >> (16 - bits)))
             out["fits"] = str(path.relative_to(self.storage.base))
         return out
