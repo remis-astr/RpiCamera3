@@ -34,6 +34,10 @@ function imageBox(img, wrap) {
 
 // Image prête à être lue (chargée, non cassée, avec une source)
 const imgReady = (img) => img && img.getAttribute("src") && img.complete !== false && img.naturalWidth > 0;
+// Image suivante en cours de chargement (src remplacé, pas encore arrivée) :
+// on garde l'histogramme précédent au lieu de l'effacer — sinon il clignote
+// à chaque image quand le chargement dure (JPEG JSK de plusieurs Mo en Wi-Fi).
+const imgLoading = (img) => img && img.getAttribute("src") && !imgReady(img);
 
 // ── Histogramme ─────────────────────────────────────────────────────────
 // R, V, B (+ luminance) de l'image affichée, en échelle logarithmique — le
@@ -158,7 +162,7 @@ function attachHistogram(canvasId, imgId, metaId) {
   const canvas = document.getElementById(canvasId), img = document.getElementById(imgId);
   const meta = metaId && document.getElementById(metaId);
   const tick = () => {
-    if (canvas.offsetParent !== null && !document.hidden) {
+    if (canvas.offsetParent !== null && !document.hidden && !imgLoading(img)) {
       const h = imgReady(img) ? computeHistogram(img) : null;
       drawHistogram(canvas, h);
       if (meta) meta.innerHTML = h ? histMeta(h) : "";
@@ -312,6 +316,7 @@ function _tick(v) {
 
 function _updateHist(v) {
   if (v.focus && v.histEvery) return;
+  if (imgLoading(v.img)) return;
   const canvas = v.histBox.querySelector("canvas"), meta = v.histBox.querySelector(".vw-meta");
   const h = imgReady(v.img) ? computeHistogram(v.img) : null;
   drawHistogram(canvas, h);

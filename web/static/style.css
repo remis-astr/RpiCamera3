@@ -37,7 +37,9 @@ header h1 { font-size: 0.95rem; margin: 0; white-space: nowrap; }
 #mc-link { text-decoration: none; flex: 0 0 auto; }
 #quit-open[hidden] { display: none; }
 .quit-in { background: var(--panel); border: 1px solid #333; border-radius: 0.5rem; padding: 1rem; width: min(24rem, 92vw); display: flex; flex-direction: column; gap: 0.6rem; }
-#night-toggle, #quit-open {
+#screen-toggle[hidden] { display: none; }
+#screen-toggle.off { opacity: 0.45; text-decoration: line-through; }
+#night-toggle, #quit-open, #screen-toggle {
   color: var(--fg);
   background: #000; border: 1px solid #333; border-radius: 0.3rem;
   font-size: 1.1rem; padding: 0.3rem 0.5rem; cursor: pointer;

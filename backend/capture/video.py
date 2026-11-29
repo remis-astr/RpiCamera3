@@ -42,6 +42,21 @@ log = logging.getLogger(__name__)
 _BAYER_TO_COLOR_ID = {"RGGB": 8, "GRBG": 9, "GBRG": 10, "BGGR": 11}
 
 
+def _stamp_main(request) -> None:
+    """pre_callback picamera2 : incruste l'heure de prise (SensorTimestamp)
+    dans le flux main, avant l'encodeur H.264."""
+    from picamera2 import MappedArray
+
+    from backend.capture.ser import sensor_unix
+    from backend.processing.timestamp import draw_timestamp
+    try:
+        ts = sensor_unix(request.get_metadata().get("SensorTimestamp", 0))
+        with MappedArray(request, "main") as m:
+            draw_timestamp(m.array, ts)
+    except Exception:
+        log.exception("Incrustation de l'heure")
+
+
 class VideoRecorder:
     """Enregistre un flux caméra en SER RAW ou en vidéo MP4 (H.264)."""
 
@@ -82,11 +97,14 @@ class VideoRecorder:
     # ── Vidéo MP4 (H.264) ────────────────────────────────────────────────
 
     def record_mp4(self, path: str | Path, duration_s: float, bitrate: int = 10_000_000,
-                   on_end=None) -> None:
+                   on_end=None, timestamp: bool = True) -> None:
         """Enregistre le flux ISP "main" en MP4 H.264 (encodeur logiciel libav
         sur Pi 5, horodatages réels de chaque image). Bloquant pendant
         duration_s ou jusqu'à stop() — lancé par l'appelant dans un thread.
-        on_end : appelé à la fin, encodeur arrêté (rétablir la taille du flux)."""
+        on_end : appelé à la fin, encodeur arrêté (rétablir la taille du flux).
+        timestamp : date/heure de prise incrustées dans chaque image, par un
+        pre_callback sur le flux main (donc visibles aussi dans l'aperçu le
+        temps de la vidéo ; le RAW n'est pas touché)."""
         from picamera2.encoders import H264Encoder
         from picamera2.outputs import PyavOutput
 
@@ -99,6 +117,8 @@ class VideoRecorder:
             self.recording = True
             self.last_path = str(path)
             self.frames_written = 0
+            if timestamp:
+                picam2.pre_callback = _stamp_main
             encoder = H264Encoder(bitrate=bitrate)
             picam2.start_encoder(encoder, PyavOutput(str(path), format="mp4"))
             t0 = time.monotonic()
@@ -113,6 +133,8 @@ class VideoRecorder:
         except Exception:
             log.exception("Vidéo MP4")
         finally:
+            if picam2 is not None and picam2.pre_callback is _stamp_main:
+                picam2.pre_callback = None
             self.recording = False
             if on_end is not None:
                 try:

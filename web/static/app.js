@@ -10,6 +10,7 @@ function showView(view) {
   document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
   $("view-" + view).classList.add("active");
   if (view === "gallery") loadGallery();
+  setTimeout(camPanelsRefresh, 0);   // gain/pose à jour en arrivant sur un mode
   if (view === "galaxy") galaxySync();
   if (view === "collim") collimRefresh(true);
   if (view === "polar") polarOpen();
@@ -89,6 +90,76 @@ $("gain-slider").wheelStep = (n) => {
 $("exp-slider").addEventListener("input", (e) => {
   const v = parseFloat(e.target.value); $("exp-value").textContent = v; sendExp(v);
 });
+
+// ── Gain et pose depuis les modes (Lucky, Live, JSK, Galaxy) ─────────────
+// Même caméra que l'onglet Capture (mêmes routes) : un panneau par mode,
+// curseurs logarithmiques (pose de 0,1 ms à 60 s, gain ×1 → max HCG) et
+// champs numériques pour une valeur exacte. Resynchronisé sur la caméra
+// toutes les 2 s tant que l'onglet est affiché, sauf pendant un réglage.
+const EXP_MIN_MS = 0.1, EXP_MAX_MS = 60000;
+const expFromPos = (p) => EXP_MIN_MS * Math.pow(EXP_MAX_MS / EXP_MIN_MS, p / 1000);
+const posFromExp = (ms) => Math.round(1000 * Math.log(Math.min(EXP_MAX_MS, Math.max(EXP_MIN_MS, ms)) / EXP_MIN_MS)
+                                      / Math.log(EXP_MAX_MS / EXP_MIN_MS));
+const fmtMs = (ms) => ms >= 100 ? String(Math.round(ms)) : ms >= 10 ? ms.toFixed(1) : ms.toFixed(2);
+const camPanels = [];
+function camPanel(prefix, view) {
+  const box = $(prefix + "-cam"), id = (k) => `${prefix}-cam-${k}`;
+  box.innerHTML = `
+    <div class="wb-row"><span>Gain</span>
+      <input type="range" id="${id("g")}" min="0" max="1000" step="1" value="0">
+      <input type="number" id="${id("gv")}" min="1" step="0.1" value="1.0" inputmode="decimal"></div>
+    <div class="wb-row"><span>Pose</span>
+      <input type="range" id="${id("e")}" min="0" max="1000" step="1" value="500">
+      <input type="number" id="${id("ev")}" min="0.01" max="120000" step="0.1" value="100" inputmode="decimal"></div>
+    <p class="pa-note" id="${id("n")}">Pose en ms · même caméra que Capture</p>`;
+  let until = 0;                                   // pas de resynchro pendant un réglage
+  const touch = () => { until = Date.now() + 2500; };
+  const note = (g, ms) => {
+    $(id("n")).textContent = `Pose ${fmtMs(ms)} ms (${(1000 / Math.max(ms, 0.01)).toFixed(ms < 1000 ? 0 : 2)} i/s max)`
+      + (gainThr && g >= gainThr ? " · HCG" : "");
+  };
+  const setGain = (g, send) => {
+    g = Math.min(gainMax, Math.max(1, Math.round(g * 10) / 10));
+    $(id("g")).value = posFromGain(g);
+    if (document.activeElement !== $(id("gv")) || !send) $(id("gv")).value = g.toFixed(1);
+    if (send) { touch(); sendGain(g); }
+    note(g, parseFloat($(id("ev")).value) || 0);
+  };
+  const setExp = (ms, send) => {
+    ms = Math.min(120000, Math.max(0.01, Math.round(ms * 100) / 100));
+    $(id("e")).value = posFromExp(ms);
+    if (document.activeElement !== $(id("ev")) || !send) $(id("ev")).value = fmtMs(ms);
+    if (send) { touch(); sendExp(ms); }
+    note(parseFloat($(id("gv")).value) || 1, ms);
+  };
+  $(id("g")).addEventListener("input", (e) => setGain(gainFromPos(parseFloat(e.target.value)), true));
+  $(id("e")).addEventListener("input", (e) => setExp(Math.round(expFromPos(parseFloat(e.target.value)) * 100) / 100, true));
+  $(id("gv")).addEventListener("change", (e) => { setGain(parseFloat(e.target.value) || 1, true); e.target.value = (Math.min(gainMax, Math.max(1, Math.round((parseFloat(e.target.value) || 1) * 10) / 10))).toFixed(1); });
+  $(id("ev")).addEventListener("change", (e) => { const ms = parseFloat(e.target.value); if (ms > 0) { setExp(ms, true); e.target.value = fmtMs(Math.min(120000, Math.max(0.01, ms))); } });
+  ["gv", "ev"].forEach((k) => $(id(k)).addEventListener("input", touch));
+  const panel = {
+    view,
+    sync(s) {
+      if (Date.now() < until) return;
+      $(id("gv")).max = gainMax;
+      setGain(s.gain, false); setExp(s.exposure_ms, false);
+    },
+  };
+  camPanels.push(panel);
+  return panel;
+}
+async function camPanelsRefresh() {
+  const shown = camPanels.filter((p) => $("view-" + p.view).classList.contains("active"));
+  if (!shown.length) return;
+  try {
+    const s = await api("/api/control/status");
+    if (s && s.gain != null) {
+      gainMax = s.gain_max || gainMax; gainThr = s.hcg_threshold;
+      shown.forEach((p) => p.sync(s));
+    }
+  } catch (e) {}
+}
+setInterval(camPanelsRefresh, 2000);
 
 // ── Balance des blancs (gains ISP rouge/bleu, au centième) ─────────────
 // Curseur pour le gros réglage, champ numérique pour le fin (flèches ou
@@ -315,7 +386,7 @@ async function startRecording(kind) {
   else {
     let path, body;
     if (kind === "video-ser") { path = "/api/record/video"; body = { format: "ser", duration_s: duration, bits: parseInt($("ser-bits").value) || 0 }; }
-    else if (kind === "video-mp4") { path = "/api/record/video"; body = { format: "mp4", duration_s: duration, video_width: parseInt($("mp4-width").value) || 0 }; }
+    else if (kind === "video-mp4") { path = "/api/record/video"; body = { format: "mp4", duration_s: duration, video_width: parseInt($("mp4-width").value) || 0, timestamp: $("mp4-stamp").checked }; }
     else if (kind === "timelapse") {
       path = "/api/record/timelapse";
       body = { interval_s: interval, max_frames: Math.max(0, parseInt($("tl-max").value) || 0),
@@ -356,7 +427,7 @@ function allskyParams(interval) {
     exposure_ms: num("as-expo"), stack_count: Math.max(1, Math.round(num("as-stack"))),
     stretch: $("as-stretch").checked, save_fits: $("as-fits").checked,
     video: $("as-video").checked, video_fps: Math.round(num("as-fps")) || 25,
-    cleanup_jpegs: $("as-cleanup").checked,
+    cleanup_jpegs: $("as-cleanup").checked, timestamp: $("as-stamp").checked,
   };
 }
 async function refreshRecStatus() {
@@ -655,6 +726,7 @@ LK_WAV.forEach((id) => {
 });
 
 const lkStretch = stretchPanel("lk", "lucky", "lucky-stack");
+camPanel("lk", "lucky"); camPanel("ls", "live"); camPanel("jsk", "jsk"); camPanel("gx", "galaxy");
 
 // Saturation / CLAHE : envoi au relâchement, ré-affichage immédiat
 const LK_COLOR = { "lk-sat": ["saturation", 2], "lk-cl": ["clahe_clip", 1], "lk-ct": ["clahe_tiles", 0] };
@@ -824,8 +896,23 @@ $("jsk-lv").addEventListener("input", jskShowWeights);
 ["jsk-acc", "jsk-ea", "jsk-dn", "jsk-ema-on"].forEach((id) => $(id).addEventListener("input", jskShowAccum));
 jskShowWeights(); jskShowAccum();
 const JSK_COLOR = ["jsk-r", "jsk-g", "jsk-b", "jsk-ct"];
-JSK_COLOR.forEach((s) =>
-  $(s).addEventListener("input", (e) => $(s + "-v").textContent = Number(e.target.value).toFixed(1)));
+// Gains R/V/B au centième : curseur + champ numérique synchronisés (comme la
+// balance des blancs de Capture) ; le contraste reste au dixième.
+const jskGainClamp = (v) => Math.min(2, Math.max(0.5, Math.round(v * 100) / 100));
+$("jsk-ct").addEventListener("input", (e) => $("jsk-ct-v").textContent = Number(e.target.value).toFixed(1));
+["jsk-r", "jsk-g", "jsk-b"].forEach((s) => {
+  const v = s + "-v";
+  $(s).addEventListener("input", (e) => { $(v).value = jskGainClamp(parseFloat(e.target.value)).toFixed(2); });
+  $(v).addEventListener("input", (e) => {
+    const x = parseFloat(e.target.value);
+    if (Number.isFinite(x) && x >= 0.5 && x <= 2) $(s).value = jskGainClamp(x);   // sinon saisie en cours
+  });
+  $(v).addEventListener("change", (e) => {                 // flèches ou validation : borne, arrondit, envoie
+    const x = jskGainClamp(parseFloat(e.target.value) || 1);
+    e.target.value = x.toFixed(2); $(s).value = x;
+    jskPost("config", jskParams());
+  });
+});
 function jskParams() {
   return {
     accum_mode: $("jsk-acc").value,
@@ -838,10 +925,11 @@ function jskParams() {
     denoise_type: parseInt($("jsk-dn").value),
     denoise_strength: parseInt($("jsk-ds").value),
     color_enabled: $("jsk-col").checked,
-    r_gain: parseFloat($("jsk-r").value),
-    g_gain: parseFloat($("jsk-g").value),
-    b_gain: parseFloat($("jsk-b").value),
+    r_gain: jskGainClamp(parseFloat($("jsk-r-v").value) || 1),
+    g_gain: jskGainClamp(parseFloat($("jsk-g-v").value) || 1),
+    b_gain: jskGainClamp(parseFloat($("jsk-b-v").value) || 1),
     contrast: parseFloat($("jsk-ct").value),
+    timestamp: $("jsk-stamp").checked,
   };
 }
 async function jskPost(path, body) {
@@ -863,7 +951,7 @@ $("jsk-save-png").addEventListener("click", () => jskPost("save", { formats: ["p
 $("jsk-save-fits").addEventListener("click", () => jskPost("save", { formats: ["fits"] }));
 $("jsk-stop").addEventListener("click", () => jskPost("stop"));
 // Réglages à chaud pendant le live (sans redémarrer)
-["jsk-acc","jsk-ema-on","jsk-ea","jsk-lv","jsk-bg","jsk-dn","jsk-sc","jsk-ds","jsk-col", ...JSK_COLOR].forEach((id) =>
+["jsk-acc","jsk-ema-on","jsk-ea","jsk-lv","jsk-bg","jsk-dn","jsk-sc","jsk-ds","jsk-col","jsk-stamp", ...JSK_COLOR].forEach((id) =>
   $(id).addEventListener("change", () => jskPost("config", jskParams())));
 const jskPick = wireBrowse("jsk", { title: "Vidéo SER à rendre (JSK)", exts: [".ser"] });
 $("jsk-replay").addEventListener("click", () => {
@@ -1512,6 +1600,28 @@ if (ON_PI) {
     document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
     showView("remote");
     link.classList.add("active");
+  });
+}
+// ── Écran du Pi : couper/rallumer depuis un appareil distant ─────────────
+// (lumière gênante pendant une prise de vue ; seule la sortie HDMI est
+// coupée, captures et kiosk continuent). Absent sur l'écran du Pi lui-même :
+// on ne pourrait plus le rallumer.
+if (!ON_PI) {
+  const btn = $("screen-toggle");
+  const show = (r) => {
+    if (!r || r.error) return;
+    btn.hidden = false;
+    btn.classList.toggle("off", !r.on);
+    btn.title = r.on ? "Écran du Pi allumé : appuyer pour le couper (les captures continuent)"
+                     : "Écran du Pi coupé : appuyer pour le rallumer";
+    btn.dataset.on = r.on ? "1" : "";
+  };
+  api("/api/app/screen").then(show).catch(() => {});
+  btn.addEventListener("click", async () => {
+    try {
+      show(await api("/api/app/screen", { method: "POST", headers: { "Content-Type": "application/json" },
+                                          body: JSON.stringify({ on: !btn.dataset.on }) }));
+    } catch (e) {}
   });
 }
 // ── Quitter (écran du Pi) ───────────────────────────────────────────────

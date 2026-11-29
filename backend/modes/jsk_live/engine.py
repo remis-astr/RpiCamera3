@@ -196,7 +196,7 @@ class JSKLiveProcessor:
 
     # ── Couleur/contraste (intégrés à la LUT de fusion) ──────────────────
     def set_color(self, **kwargs) -> None:
-        """Réglages couleur/contraste au dixième (LUT recalculée au besoin)."""
+        """Gains R/V/B au centième, contraste au dixième (LUT recalculée au besoin)."""
         for k in ("r_gain", "g_gain", "b_gain", "contrast"):
             if k in kwargs:
                 setattr(self, k, max(0.5, min(2.0, float(kwargs[k]))))

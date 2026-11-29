@@ -22,7 +22,8 @@ import time
 import cv2
 import numpy as np
 
-from backend.capture.ser import SerReader
+from backend.capture.ser import SerReader, unix_from_ticks
+from backend.processing.timestamp import draw_timestamp
 from backend.modes.jsk_live.engine import JSKLiveProcessor
 
 log = logging.getLogger(__name__)
@@ -48,10 +49,13 @@ class JSKController:
         self.recording = False
         self.last_rgb: np.ndarray | None = None   # dernière image traitée (PNG)
         self._last_meta = None                    # FrameMeta caméra (en-tête FITS)
+        self.timestamp = True                     # date/heure incrustées dans le MP4
 
     def configure(self, **kwargs) -> None:
         p = self.processor
         p.configure(**kwargs)
+        if kwargs.get("timestamp") is not None:
+            self.timestamp = bool(kwargs["timestamp"])
         if any(k in kwargs for k in ("color_enabled", "r_gain", "g_gain", "b_gain", "contrast")):
             p.set_color(**{k: kwargs[k] for k in ("color_enabled", "r_gain", "g_gain", "b_gain", "contrast")
                            if k in kwargs and kwargs[k] is not None})
@@ -100,7 +104,7 @@ class JSKController:
                         self._open_writer(rgb.shape[1], rgb.shape[0], self._fps)
                     elif not self.recording and self._writer is not None:
                         self._close_writer()   # MP4 finalisé, l'aperçu continue
-                    self._emit(rgb)
+                    self._emit(rgb, meta.wall_time)
         except Exception:
             log.exception("Boucle JSK interrompue")
         finally:
@@ -131,6 +135,7 @@ class JSKController:
                 # image, plafonné au noir IMX585 (3200 sur 16 bits).
                 self._src_bits = r.header.bit_depth
                 up = max(0, 16 - r.header.bit_depth)
+                stamps = r.timestamps()   # pas de 100 ns UTC depuis l'an 1, ou None
                 for i in range(r.n_frames):
                     if stop.is_set():
                         break
@@ -148,7 +153,7 @@ class JSKController:
                     if rgb is not None:
                         if self._writer is None:
                             self._open_writer(rgb.shape[1], rgb.shape[0], self._fps)
-                        self._emit(rgb)
+                        self._emit(rgb, unix_from_ticks(stamps[i]) if stamps and stamps[i] else None)
         except Exception:
             log.exception("Rejeu JSK interrompu")
         finally:
@@ -167,13 +172,18 @@ class JSKController:
         """Démarre/arrête l'enregistrement MP4 pendant un live (aperçu continu)."""
         self.recording = bool(on)
 
-    def _emit(self, rgb: np.ndarray) -> None:
-        """Écrit une frame traitée dans le MP4 (si enregistrement). L'aperçu
-        JPEG est encodé à la demande (jpeg()) : 91 ms par image en 4K, payés
-        seulement quand l'interface regarde."""
+    def _emit(self, rgb: np.ndarray, unix_s: float | None = None) -> None:
+        """Écrit une frame traitée dans le MP4 (si enregistrement), avec la
+        date/heure de prise incrustée (SER sans horodatage : pas d'incrustation,
+        l'heure du rendu serait trompeuse). L'aperçu et le PNG restent sans
+        texte. L'aperçu JPEG est encodé à la demande (jpeg()) : 91 ms par
+        image en 4K, payés seulement quand l'interface regarde."""
         self.last_rgb = rgb
         if self._writer is not None:
-            self._writer.write(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+            bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+            if self.timestamp and unix_s:
+                draw_timestamp(bgr, unix_s)
+            self._writer.write(bgr)
             self.progress["written"] += 1
 
     def jpeg(self) -> bytes | None:

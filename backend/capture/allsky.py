@@ -13,6 +13,7 @@ Adapté pour mesurer directement un array (pas un fichier).
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,6 +21,7 @@ import cv2
 import numpy as np
 
 from backend.capture.timelapse import TimelapseConfig, TimelapseSession
+from backend.processing.timestamp import draw_timestamp
 
 log = logging.getLogger(__name__)
 
@@ -85,6 +87,7 @@ class AllSkyConfig:
     video: bool = True               # assembler un MP4 en fin de séquence
     video_fps: int = 25
     cleanup_jpegs: bool = False      # supprimer les JPEG une fois la vidéo réussie
+    timestamp: bool = True           # date/heure de prise incrustées dans chaque vue (JPEG → MP4)
 
 
 def _stretch_bgr(img: np.ndarray) -> np.ndarray:
@@ -161,6 +164,7 @@ class AllSkySession:
         """N images ISP moyennées → mesure de luminosité (avant étirement,
         pour la régulation) → étirement éventuel → JPEG."""
         n = max(1, int(self.config.stack_count))
+        t_shot = time.time()   # heure de la vue = début de sa 1re pose
         acc = None
         for _ in range(n):
             f = self.camera.capture_frame().astype(np.float32)
@@ -169,6 +173,8 @@ class AllSkySession:
         self.last_mean = self.controller.measure_mean(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
         if self.config.stretch:
             img = _stretch_bgr(img)
+        if self.config.timestamp:
+            draw_timestamp(img, t_shot)
         ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, self.session.config.jpeg_quality])
         return buf.tobytes()
 

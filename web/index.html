@@ -25,6 +25,7 @@
   <a id="mc-link" class="tab" href="/mc/" title="Pages Multicam : empilement dans le navigateur (WebGPU), flux RAW du Pi 5">Navigateur ↗</a>
   <button id="layout-toggle" title="Disposition : mobile ou bureau">📱</button>
   <button id="night-toggle" title="Mode nuit">🌙</button>
+  <button id="screen-toggle" title="Écran du Pi : couper / rallumer (les captures continuent)" hidden>🖥</button>
   <button id="quit-open" title="Quitter Rpicamera3" hidden><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v9"/><path d="M6.5 6.5a8 8 0 1 0 11 0"/></svg></button>
 </header>
 
@@ -135,6 +136,7 @@
         <label>Durée <input type="number" id="rec-duration" value="30" min="1"> s</label>
         <label>Intervalle <input type="number" id="rec-interval" value="30" min="1"> s</label>
         <label>MP4 <select id="mp4-width"><option value="1920">1920 px (fluide)</option><option value="0">pleine taille (lent)</option></select></label>
+        <label title="Heure locale de prise de chaque image, en bas à gauche (pas dans le SER)"><input type="checkbox" id="mp4-stamp" checked> MP4 : date/heure incrustées</label>
         <label>SER <select id="ser-bits"><option value="0">profondeur capteur</option><option value="8">8 bits</option></select></label>
         <p class="pa-note" id="ser-estimate"></p>
         <div class="actions">
@@ -158,6 +160,7 @@
           <label>Empiler <input type="number" id="as-stack" value="1" min="1" max="10"> image(s) par vue</label>
           <label><input type="checkbox" id="as-stretch"> Étirement auto de chaque vue</label>
           <label><input type="checkbox" id="as-fits"> FITS RAW en plus</label>
+          <label title="Heure locale de prise, en bas à gauche de chaque vue (JPEG et MP4)"><input type="checkbox" id="as-stamp" checked> Date/heure incrustées</label>
           <label><input type="checkbox" id="as-video" checked> Vidéo MP4 en fin de séquence</label>
           <label>Cadence vidéo <input type="number" id="as-fps" value="25" min="5" max="60"> i/s</label>
           <label><input type="checkbox" id="as-cleanup"> Supprimer les JPEG après la vidéo</label>
@@ -209,6 +212,7 @@
       <div id="lucky-wrap"><img id="lucky-stack" alt="stack Lucky"></div>
     </div>
     <aside class="controls">
+      <div class="ctrl cam-ctrl" id="lk-cam"></div>
       <div class="ctrl">
         <label>Méthode</label>
         <select id="lk-method">
@@ -291,6 +295,7 @@
       <div id="livestk-wrap"><img id="livestk-stack" alt="stack Live"></div>
     </div>
     <aside class="controls">
+      <div class="ctrl cam-ctrl" id="ls-cam"></div>
       <div class="ctrl">
         <label>Moteur</label>
         <select id="ls-engine">
@@ -347,6 +352,7 @@
       <div id="jsk-wrap"><img id="jsk-image" alt="JSK Live"></div>
     </div>
     <aside class="controls">
+      <div class="ctrl cam-ctrl" id="jsk-cam"></div>
       <div class="ctrl">
         <label>Empilement</label>
         <select id="jsk-acc" title="Fenêtre : moyenne des N dernières images. Cumul : moyenne de tout depuis le départ.">
@@ -376,14 +382,20 @@
       </div>
       <div class="ctrl">
         <label><input type="checkbox" id="jsk-col"> Couleur / contraste</label>
-        <label>Rouge <span id="jsk-r-v">1.0</span></label>
-        <input type="range" id="jsk-r" min="0.5" max="2" step="0.1" value="1.0">
-        <label>Vert <span id="jsk-g-v">1.0</span></label>
-        <input type="range" id="jsk-g" min="0.5" max="2" step="0.1" value="1.0">
-        <label>Bleu <span id="jsk-b-v">1.0</span></label>
-        <input type="range" id="jsk-b" min="0.5" max="2" step="0.1" value="1.0">
+        <div class="wb-row"><span>Rouge</span>
+          <input type="range" id="jsk-r" min="0.5" max="2" step="0.01" value="1.0">
+          <input type="number" id="jsk-r-v" min="0.5" max="2" step="0.01" value="1.00" inputmode="decimal"></div>
+        <div class="wb-row"><span>Vert</span>
+          <input type="range" id="jsk-g" min="0.5" max="2" step="0.01" value="1.0">
+          <input type="number" id="jsk-g-v" min="0.5" max="2" step="0.01" value="1.00" inputmode="decimal"></div>
+        <div class="wb-row"><span>Bleu</span>
+          <input type="range" id="jsk-b" min="0.5" max="2" step="0.01" value="1.0">
+          <input type="number" id="jsk-b-v" min="0.5" max="2" step="0.01" value="1.00" inputmode="decimal"></div>
         <label>Contraste <span id="jsk-ct-v">1.0</span></label>
         <input type="range" id="jsk-ct" min="0.5" max="2" step="0.1" value="1.0">
+      </div>
+      <div class="ctrl">
+        <label title="Heure locale de prise de chaque image, en bas à gauche du MP4 (pas dans l'aperçu ni le PNG ; rejeu : seulement si le SER est horodaté)"><input type="checkbox" id="jsk-stamp" checked> MP4 : date/heure incrustées</label>
       </div>
       <div class="actions">
         <button class="btn" id="jsk-preview" title="Traitement en direct sans enregistrer : pour régler">▶ Aperçu</button>
@@ -407,6 +419,7 @@
       <div id="gx-wrap"><img id="gx-image" alt="Galaxy"></div>
     </div>
     <aside class="controls">
+      <div class="ctrl cam-ctrl" id="gx-cam"></div>
       <fieldset class="rec">
         <legend>Empilement caméra (propre à Galaxy)</legend>
         <div class="actions">

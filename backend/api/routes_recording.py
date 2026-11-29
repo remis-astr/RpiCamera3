@@ -42,6 +42,7 @@ class VideoBody(BaseModel):
     roi_w: int = Field(0, ge=0)         # SER : recadrage logiciel centré (0 = image entière)
     roi_h: int = Field(0, ge=0)
     max_frames: int = Field(0, ge=0)
+    timestamp: bool = True              # MP4 : date/heure incrustées
 
 
 class TimelapseBody(BaseModel):
@@ -66,6 +67,7 @@ class AllSkyBody(BaseModel):
     video: bool = True
     video_fps: int = Field(25, ge=5, le=60)
     cleanup_jpegs: bool = False
+    timestamp: bool = True              # date/heure incrustées dans chaque vue
 
 
 class AllSkyVideoBody(BaseModel):
@@ -128,7 +130,7 @@ async def start_video(body: VideoBody, request: Request) -> JSONResponse:
                 resume_preview(app)
 
         threading.Thread(target=rec.record_mp4, args=(path, body.duration_s),
-                         kwargs={"on_end": _end}, daemon=True, name="video-mp4").start()
+                         kwargs={"on_end": _end, "timestamp": body.timestamp}, daemon=True, name="video-mp4").start()
     else:
         request.app.state.recording = None
         return JSONResponse({"error": "format: ser | mp4"}, status_code=400)

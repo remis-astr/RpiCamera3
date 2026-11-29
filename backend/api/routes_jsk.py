@@ -41,6 +41,7 @@ class JSKParams(BaseModel):
     g_gain: float | None = Field(None, ge=0.5, le=2.0)
     b_gain: float | None = Field(None, ge=0.5, le=2.0)
     contrast: float | None = Field(None, ge=0.5, le=2.0)
+    timestamp: bool | None = None   # date/heure incrustées dans le MP4
 
 
 class LiveBody(JSKParams):
