@@ -22,6 +22,7 @@ import numpy as np
 from backend.capture.ser import SerReader
 from backend.modes.live_stack.config import AlignmentMode, LiveStackConfig
 from backend.modes.live_stack.engine import LiveStackEngine
+from backend.processing.dso_color import DsoColor
 from backend.processing.stretch import StretchParams, stretch_u8
 
 log = logging.getLogger(__name__)
@@ -113,6 +114,10 @@ class LiveStackController:
         # Étirement d'affichage propre au Live Stack (réglable à chaud ; ne
         # touche que l'aperçu/PNG, jamais le stack ni le FITS linéaires)
         self.stretch = StretchParams()
+        # Couleur d'affichage (fond neutre, balance, vert, gradient) : aperçu
+        # et PNG du Live Stack seulement — last_rgb et le FITS restent bruts,
+        # le mode Galaxy (qui relit last_rgb et ls.stretch) n'en hérite pas.
+        self.color = DsoColor()
         self.progress = {"seen": 0, "stacked": 0, "rejected": 0, "total": 0}
         # Fusion HDR par image RAW avant empilement, posée par le mode Galaxy
         # quand il suit le Live (comme Rpicamera2) : (niveaux, poids) ou None.
@@ -255,13 +260,25 @@ class LiveStackController:
 
     def _render(self, rgb: np.ndarray) -> np.ndarray:
         """Étire le stack avec les réglages courants → aperçu JPEG."""
-        img8 = stretch_u8(rgb, self.stretch)
-        bgr = cv2.cvtColor(img8, cv2.COLOR_RGB2BGR)
+        bgr = cv2.cvtColor(self._display_u8(rgb), cv2.COLOR_RGB2BGR)
         ok, buf = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 85])
         if ok:
             with self._lock:
                 self.last_jpeg = buf.tobytes()
         return bgr
+
+    def _display_u8(self, rgb: np.ndarray) -> np.ndarray:
+        """Stack linéaire → RGB uint8 affiché : couleur linéaire (gradient,
+        fond neutre, balance), étirement, puis retrait du vert."""
+        return self.color.finish_u8(stretch_u8(self.color.linear(rgb), self.stretch))
+
+    def set_color(self, **kwargs) -> dict:
+        """Change la couleur d'affichage et ré-affiche le dernier stack."""
+        self.color.update(**kwargs)
+        rgb = self.last_rgb
+        if rgb is not None:
+            self._render(rgb)
+        return self.color.as_dict()
 
     def set_stretch(self, **kwargs) -> dict:
         """Change l'étirement et ré-affiche tout de suite le dernier stack
@@ -282,7 +299,7 @@ class LiveStackController:
         base = self.storage.stack_path("live", "png")
         out = {}
         if "png" in formats:
-            cv2.imwrite(str(base), cv2.cvtColor(stretch_u8(rgb, self.stretch), cv2.COLOR_RGB2BGR))
+            cv2.imwrite(str(base), cv2.cvtColor(self._display_u8(rgb), cv2.COLOR_RGB2BGR))
             out["png"] = str(base.relative_to(self.storage.base))
         if "fits" in formats:
             fits_path = base.with_suffix(".fits")
@@ -301,6 +318,7 @@ class LiveStackController:
                 "engine": self.engine_name,
                 "report": getattr(self.engine, "last_report", None),
                 "stretch": self.stretch.as_dict(),
+                "color": self.color.as_dict(),
                 "frame_fusion": None if self.frame_fusion is None else
                 {"levels": self.frame_fusion[0], "weights": list(self.frame_fusion[1])}}
 
@@ -321,6 +339,7 @@ class LiveStackController:
     def _reset(self) -> None:
         self._stop = threading.Event()
         self.engine.reset()
+        self.color.reset()
         self.last_jpeg = None
         self.last_rgb = None
         self.progress = {"seen": 0, "stacked": 0, "rejected": 0, "total": 0}

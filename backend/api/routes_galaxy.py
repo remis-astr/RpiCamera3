@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from backend.api.routes_files import resolve_ref
 from backend.api.modes_memory import release_others
 from backend.api.routes_control import _camera_user
-from backend.api.routes_live import StretchBody
+from backend.api.routes_live import ColorBody, StretchBody
 from backend.api.routes_preview import pause_preview, resume_preview
 from backend.modes.live_stack.config import AlignmentMode, LiveStackConfig
 from backend.modes.galaxy.controller import GalaxyController
@@ -122,6 +122,12 @@ async def camera_stop(request: Request) -> JSONResponse:
 async def stretch(body: StretchBody, request: Request) -> JSONResponse:
     """Étirement de l'empilement propre (avant filtre)."""
     return JSONResponse({"stretch": _controller(request).set_stretch(**body.model_dump())})
+
+
+@router.post("/color")
+async def color(body: ColorBody, request: Request) -> JSONResponse:
+    """Couleur de l'empilement caméra Galaxy et des FITS chargés."""
+    return JSONResponse({"color": _controller(request).set_color(**body.model_dump())})
 
 
 @router.post("/source/live")

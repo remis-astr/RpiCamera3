@@ -102,6 +102,23 @@ async def stretch(body: StretchBody, request: Request) -> JSONResponse:
     return JSONResponse({"stretch": params})
 
 
+class ColorBody(BaseModel):
+    neutral_bg: bool | None = None
+    wb_auto: bool | None = None
+    wb_r: float | None = Field(None, ge=0.25, le=4.0)   # gain touché → balance manuelle
+    wb_b: float | None = Field(None, ge=0.25, le=4.0)
+    scnr: bool | None = None
+    gradient: bool | None = None
+    gradient_degree: int | None = Field(None, ge=1, le=3)
+
+
+@router.post("/color")
+async def color(body: ColorBody, request: Request) -> JSONResponse:
+    """Couleur d'affichage du stack (aperçu + PNG ; FITS brut) — ré-affiche aussitôt."""
+    params = await asyncio.to_thread(_controller(request).set_color, **body.model_dump())
+    return JSONResponse({"color": params})
+
+
 @router.post("/stop")
 async def stop(request: Request) -> JSONResponse:
     ctrl = _controller(request)

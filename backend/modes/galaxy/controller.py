@@ -11,6 +11,11 @@ sources :
   - **fichier** : une image de la galerie (PNG/JPG 8 ou 16 bits, FITS mono
     ou RGB) — les sources non 8-bit sont étirées comme l'affichage Live.
 
+Couleur (fond neutre, balance, vert, gradient : backend/processing/dso_color.py)
+avant le filtre, comme l'étirement : réglages de l'onglet Live Stack en suivi
+du Live, réglages propres à Galaxy (self.stack.color) pour l'empilement
+caméra et les FITS chargés (linéaires). PNG/JPG : déjà étirés, inchangés.
+
 Sur la caméra ou en suivi du Live, une fusion HDR pondérée (backend/processing/hdr_fusion.py)
 est appliquée à chaque image RAW AVANT l'empilement, comme dans Rpicamera2 où
 elle faisait ressortir très vite les galaxies : Galaxy la pose sur son propre
@@ -42,17 +47,21 @@ PARAM_KEYS = ("galaxy_type", "star_reduction", "star_kernel", "sigma_min",
               "sigma_max", "enhancement", "usm_strength", "n_scales")
 
 
+def load_fits_rgb(path: Path) -> np.ndarray:
+    """FITS mono ou RGB → RGB float32 (H, W, 3) linéaire."""
+    from astropy.io import fits as _fits
+    with _fits.open(path) as hdul:
+        data = np.asarray(hdul[0].data, dtype=np.float32)
+    if data.ndim == 3 and data.shape[0] == 3:   # FITS RGB : (3, H, W)
+        data = np.transpose(data, (1, 2, 0))
+    if data.ndim == 2:
+        data = np.repeat(data[:, :, None], 3, axis=2)
+    return np.ascontiguousarray(data)
+
+
 def load_image_bgr(path: Path) -> np.ndarray:
-    """Charge une image de la galerie en BGR uint8 (étirée si > 8 bits)."""
-    if path.suffix.lower() in (".fits", ".fit"):
-        from astropy.io import fits as _fits
-        with _fits.open(path) as hdul:
-            data = np.asarray(hdul[0].data, dtype=np.float32)
-        if data.ndim == 3 and data.shape[0] == 3:   # FITS RGB : (3, H, W)
-            data = np.transpose(data, (1, 2, 0))
-        if data.ndim == 2:
-            data = np.repeat(data[:, :, None], 3, axis=2)
-        return cv2.cvtColor(stretch_u8(data, StretchParams()), cv2.COLOR_RGB2BGR)
+    """Charge une image PNG/JPG/TIFF de la galerie en BGR uint8 (étirée si
+    > 8 bits). Les FITS passent par load_fits_rgb (couleur de Galaxy)."""
     img = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
     if img is None:
         raise ValueError(f"image illisible: {path.name}")
@@ -98,7 +107,9 @@ class GalaxyController:
         self.source_name: str | None = None
         self._base: np.ndarray | None = None  # BGR uint8 avant filtre
         self._live_seen = -1                  # nb empilées déjà traité (live)
-        self._live_stretch: tuple | None = None  # étirement Live déjà traité
+        self._live_stretch: tuple | None = None  # étirement + couleur Live déjà traités
+        self._file_rgb: np.ndarray | None = None  # FITS chargé (linéaire)
+        self._file_key: tuple | None = None       # couleur déjà appliquée au FITS
         self._dirty = False
         self.result: np.ndarray | None = None
         self.before_jpeg: bytes | None = None
@@ -166,6 +177,7 @@ class GalaxyController:
         with self._lock:
             self.source, self.source_name = "camera", "Caméra"
             self._base = self.result = None
+            self._file_rgb = None
             self.passes = 0
             self.before_jpeg = self.after_jpeg = None
             self._dirty = False
@@ -185,17 +197,30 @@ class GalaxyController:
         self._wake.set()
         return self.stack.stretch.as_dict()
 
+    def set_color(self, **kwargs) -> dict:
+        """Couleur de l'empilement caméra et des FITS chargés (le suivi du
+        Live prend celle de l'onglet Live Stack)."""
+        self.stack.color.update(**kwargs)
+        self._wake.set()
+        return self.stack.color.as_dict()
+
     def release(self) -> None:
         self.stack.release()
 
     # ── Sources ──────────────────────────────────────────────────────────
     def use_file(self, path: Path) -> None:
-        img = load_image_bgr(path)
+        if path.suffix.lower() in (".fits", ".fit"):
+            rgb = load_fits_rgb(path)
+            img = None
+        else:
+            rgb, img = None, load_image_bgr(path)
         with self._lock:
             self.source, self.source_name = "file", path.name
+            self._file_rgb = rgb
+            self._file_key = None
             self._base = img
-            self.before_jpeg = _jpeg(img)
-            self._dirty = True
+            self.before_jpeg = None if img is None else _jpeg(img)
+            self._dirty = img is not None
         self._push_fusion()
         self._ensure_thread()
         self._wake.set()
@@ -204,6 +229,7 @@ class GalaxyController:
         with self._lock:
             self.source, self.source_name = "live", "Live Stack"
             self._base = None
+            self._file_rgb = None
             self._live_seen = -1
             self._live_stretch = None
         self._push_fusion()
@@ -244,17 +270,33 @@ class GalaxyController:
             self._push_fusion()   # le Live Stack a pu être créé après use_live()
         n = ls.progress.get("stacked", 0)
         rgb = ls.last_rgb
-        stretch = tuple(ls.stretch.as_dict().values())
+        stretch = tuple(ls.stretch.as_dict().values()) + ls.color.key()
         if rgb is None or (n == self._live_seen and stretch == self._live_stretch):
             return
-        # Même étirement que l'aperçu du Live Stack : on filtre ce que
-        # l'utilisateur a réglé et voit là-bas.
-        img = cv2.cvtColor(stretch_u8(rgb, ls.stretch), cv2.COLOR_RGB2BGR)
+        # Même étirement et même couleur que l'aperçu du stack suivi : on
+        # filtre ce que l'utilisateur a réglé et voit là-bas.
+        img = cv2.cvtColor(ls._display_u8(rgb), cv2.COLOR_RGB2BGR)
         with self._lock:
             if self.source != source:
                 return
             self._live_seen = n
             self._live_stretch = stretch
+            self._base = img
+            self.before_jpeg = _jpeg(img)
+            self._dirty = True
+
+    def _poll_file(self) -> None:
+        """FITS chargé : (re)fait l'image de base si la couleur a changé."""
+        rgb, color = self._file_rgb, self.stack.color
+        if rgb is None or color.key() == self._file_key:
+            return
+        key = color.key()
+        img = cv2.cvtColor(color.finish_u8(stretch_u8(color.linear(rgb), StretchParams())),
+                           cv2.COLOR_RGB2BGR)
+        with self._lock:
+            if self.source != "file" or self._file_rgb is not rgb:
+                return
+            self._file_key = key
             self._base = img
             self.before_jpeg = _jpeg(img)
             self._dirty = True
@@ -269,6 +311,11 @@ class GalaxyController:
                     self._poll_live()
                 except Exception:
                     log.exception("Lecture du stack impossible")
+            elif self.source == "file":
+                try:
+                    self._poll_file()
+                except Exception:
+                    log.exception("Couleur du FITS impossible")
             with self._lock:
                 if not self._dirty or self._base is None:
                     continue
@@ -330,6 +377,7 @@ class GalaxyController:
                 "live_stacked": self._live_seen if self.source == "live" else None,
                 "stack": {"mode": self.stack.mode, "progress": dict(self.stack.progress)},
                 "stretch": self.stack.stretch.as_dict(),
+                "color": self.stack.color.as_dict(),
                 "preset": self.preset, "params": self.params(),
                 "fusion_levels": self.fusion_levels,
                 "fusion_weights": self.fusion_weights[:self.fusion_levels],

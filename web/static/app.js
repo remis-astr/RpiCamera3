@@ -929,11 +929,68 @@ $("ls-replay").addEventListener("click", () => {
 });
 const lsStretch = stretchPanel("ls", "live", "livestk-stack");
 
+// Couleur du stack (gradient, fond neutre, balance, vert) — Live Stack et
+// Galaxy : panneau construit dans <fieldset id="{px}-color">, envoi immédiat
+// à /api/{mode}/color, puis onChange() (ré-affichage). Gains auto mesurés à
+// chaque aperçu → affichés en continu (sauf le curseur manipulé).
+function colorPanel(px, mode, onChange) {
+  const fs = $(px + "-color"), q = (n) => $(`${px}-c-${n}`);
+  fs.innerHTML = `<legend>${fs.dataset.legend}</legend>
+    <label><input type="checkbox" id="${px}-c-grad"> Retrait du gradient <span class="pa-note">(ciel seulement)</span></label>
+    <label id="${px}-c-gdeg-l">Degré du modèle de fond
+      <select id="${px}-c-gdeg">
+        <option value="1">1 — plan (gradient simple)</option>
+        <option value="2" selected>2 — courbe (recommandé)</option>
+        <option value="3">3 — plus souple (risque sur nébuleuses étendues)</option>
+      </select></label>
+    <label><input type="checkbox" id="${px}-c-neutral" checked> Fond de ciel neutre</label>
+    <label><input type="checkbox" id="${px}-c-wbauto" checked> Balance des blancs auto <span class="pa-note">(étoiles + objet)</span></label>
+    <label>Gain rouge <span id="${px}-c-wbr-v">1.00</span></label>
+    <input type="range" id="${px}-c-wbr" min="0.25" max="4" step="0.01" value="1">
+    <label>Gain bleu <span id="${px}-c-wbb-v">1.00</span></label>
+    <input type="range" id="${px}-c-wbb" min="0.25" max="4" step="0.01" value="1">
+    <label><input type="checkbox" id="${px}-c-scnr" checked> Retrait du vert (SCNR) <span class="pa-note">(atténue aussi l'OIII vert-bleu)</span></label>
+    <div class="pa-note" id="${px}-c-info"></div>`;
+  const checks = [["grad", "gradient"], ["neutral", "neutral_bg"], ["wbauto", "wb_auto"], ["scnr", "scnr"]];
+  const gains = [["wbr", "wb_r"], ["wbb", "wb_b"]];
+  function show(c) {
+    if (!c) return;
+    for (const [n, k] of checks) if (document.activeElement !== q(n)) q(n).checked = c[k];
+    if (document.activeElement !== q("gdeg")) q("gdeg").value = String(c.gradient_degree);
+    q("gdeg-l").hidden = !c.gradient;
+    for (const [n, k] of gains) {
+      if (document.activeElement === q(n)) continue;
+      q(n).value = c[k]; $(`${px}-c-${n}-v`).textContent = Number(c[k]).toFixed(2);
+    }
+    const i = c.info || {}, g = i.gradient;
+    q("info").textContent =
+      (g ? (g.ignored ? "Gradient : trop peu de fond pour l'ajuster · "
+                      : `Gradient : ${g.amplitude_pct.join(" / ")} % du fond (R/V/B), ${g.kept}/${g.blocks} blocs de fond · `) : "") +
+      (c.wb_auto && i.wb_measured === false ? "Balance auto : pas assez d'étoiles, gains conservés" : "");
+  }
+  async function post(body) {
+    const r = await api(`/api/${mode}/color`, { method: "POST", headers: { "Content-Type": "application/json" },
+                                                body: JSON.stringify(body) });
+    if (r.error || r.detail) { q("info").textContent = "⚠ " + (r.error || "réglage refusé"); return; }
+    show(r.color);
+    onChange();
+  }
+  for (const [n, k] of checks) q(n).addEventListener("change", () => post({ [k]: q(n).checked }));
+  q("gdeg").addEventListener("change", () => post({ gradient_degree: parseInt(q("gdeg").value) }));
+  for (const [n, k] of gains) {
+    q(n).addEventListener("input", () => $(`${px}-c-${n}-v`).textContent = Number(q(n).value).toFixed(2));
+    q(n).addEventListener("change", () => post({ [k]: parseFloat(q(n).value) }));   // → balance manuelle
+  }
+  return { sync: show };
+}
+const lsColor = colorPanel("ls", "live", () => $("livestk-stack").src = "/api/live/stack.jpg?t=" + Date.now());
+
 async function liveRefresh() {
   if (!$("view-live").classList.contains("active")) return;
   try {
     const s = await api("/api/live/status");
     lsStretch.sync(s.stretch);
+    lsColor.sync(s.color);
     const p = s.progress || {};
     const rep = s.report;
     $("ls-status").textContent = `${s.mode || "arrêté"} — ${p.seen || 0}` +
@@ -1143,6 +1200,7 @@ $("gx-start").addEventListener("click", async () => {
 });
 $("gx-stop").addEventListener("click", () => { gxStartError = ""; galaxyPost("camera/stop"); });
 const gxStretch = stretchPanel("gx", "galaxy", "gx-image");
+const gxColor = colorPanel("gx", "galaxy", () => {});   // le filtre repasse : l'image suit via passes
 const gxPick = wireBrowse("gx", { title: "Image à filtrer (Galaxy)", exts: [".png", ".jpg", ".jpeg", ".tif", ".tiff", ".fits", ".fit"] });
 $("gx-load").addEventListener("click", () => {
   if (!gxPick.ref) { $("gx-status").textContent = "Choisir une image (Parcourir…)"; return; }
@@ -1178,6 +1236,7 @@ async function galaxyRefresh() {
     let txt = s.source ? `${s.source === "live" ? "● " : ""}${s.source_name}` : "aucune source suivie";
     if (s.size) txt += ` ${s.size[0]}×${s.size[1]}`;
     gxStretch.sync(s.stretch);
+    gxColor.sync(s.color);
     const run = s.stack.mode, p = s.stack.progress;
     $("gx-start").disabled = !!run;
     $("gx-stop").disabled = !run;
