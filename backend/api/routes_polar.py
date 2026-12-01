@@ -1,13 +1,15 @@
 """Routes de la mise en station (Polar Align) d'une table équatoriale."""
 from __future__ import annotations
 
+import asyncio
+
 from typing import Literal
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from backend.api.routes_m8s import rotate_ra_sync
+from backend.api.routes_m8s import goto_sync, rotate_ra_sync, tracking_sync
 from backend.api.routes_preview import get_preview_jpeg
 from backend.modes.minicam.polar_controller import PolarController
 
@@ -46,7 +48,9 @@ def _controller(request: Request) -> PolarController:
             minicam_url_getter=lambda: _minicam_source(app),
             preview_getter=lambda: get_preview_jpeg(app),
             camera_binned_getter=_binned,
-            ra_rotator=lambda deg, direction, abort, progress: rotate_ra_sync(app, deg, direction, abort, progress))
+            ra_rotator=lambda deg, direction, abort, progress: rotate_ra_sync(app, deg, direction, abort, progress),
+            mount_tracking=lambda on=None: tracking_sync(app, on),
+            mount_goto=lambda ra, dec, abort: goto_sync(app, ra, dec, abort))
         app.state.polar = ctrl
     return ctrl
 
@@ -73,7 +77,7 @@ class ClockBody(BaseModel):
 
 
 class PhaseBody(BaseModel):
-    phase: Literal["setup", "result", "live"]
+    phase: Literal["setup", "result", "live", "adjust"]
 
 
 def _err(exc: Exception, code: int = 409) -> JSONResponse:
@@ -93,7 +97,7 @@ async def clock(body: ClockBody, request: Request) -> JSONResponse:
 @router.post("/start")
 async def start(request: Request) -> JSONResponse:
     try:
-        _controller(request).start_cycle(verify=False)
+        await asyncio.to_thread(_controller(request).start_cycle, False)
     except RuntimeError as exc:
         return _err(exc)
     return JSONResponse({"ok": True})
@@ -112,7 +116,7 @@ async def auto(request: Request) -> JSONResponse:
 @router.post("/verify")
 async def verify(request: Request) -> JSONResponse:
     try:
-        _controller(request).start_cycle(verify=True)
+        await asyncio.to_thread(_controller(request).start_cycle, True)
     except RuntimeError as exc:
         return _err(exc)
     return JSONResponse({"ok": True})
@@ -129,17 +133,36 @@ async def capture(request: Request) -> JSONResponse:
 
 @router.post("/cancel")
 async def cancel(request: Request) -> JSONResponse:
-    _controller(request).cancel()
+    await asyncio.to_thread(_controller(request).cancel)
     return JSONResponse({"ok": True})
 
 
 @router.post("/phase")
 async def phase(body: PhaseBody, request: Request) -> JSONResponse:
     try:
-        _controller(request).set_phase(body.phase)
+        # Quitter le réglage sur l'image attend la fin de la résolution en cours
+        await asyncio.to_thread(_controller(request).set_phase, body.phase)
     except RuntimeError as exc:
         return _err(exc)
     return JSONResponse({"ok": True})
+
+
+@router.post("/goto")
+async def goto(request: Request) -> JSONResponse:
+    """Monture + M8S : GoTo vers la Polaire avant le réglage sur l'image."""
+    try:
+        await asyncio.to_thread(_controller(request).goto_pole)
+    except RuntimeError as exc:
+        return _err(exc)
+    return JSONResponse({"ok": True})
+
+
+@router.get("/adjust.jpg")
+async def adjust_jpg(request: Request) -> Response:
+    jpeg = _controller(request).adjust_jpeg()
+    if jpeg is None:
+        return Response(status_code=204)
+    return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
 @router.get("/status")

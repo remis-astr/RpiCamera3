@@ -227,6 +227,45 @@ def rotate_ra_sync(app, deg: float, direction: str, abort, progress=None) -> flo
     return abs(((float(st["ra_h"]) - ra0) * 15.0 + 180.0) % 360.0 - 180.0)
 
 
+def tracking_sync(app, on: bool | None = None) -> bool:
+    """Suivi de la monture : None → état actuel ; True/False → le règle."""
+    base = m8s_base_sync(app)
+    if base is None:
+        raise RuntimeError("M8S injoignable")
+    if on is None:
+        st = _m8s_json(base, "/status")
+        if not st.get("connected"):
+            raise RuntimeError("monture non connectée au M8S")
+        return bool(st.get("tracking"))
+    _m8s_json(base, "/mount/track", {"action": "start" if on else "stop"})
+    return on
+
+
+def goto_sync(app, ra_deg: float, dec_deg: float, abort) -> None:
+    """GoTo puis attente de l'arrêt du mouvement (position stable 3 s)."""
+    base = m8s_base_sync(app)
+    if base is None:
+        raise RuntimeError("M8S injoignable")
+    _m8s_json(base, "/mount/slew", {"ra_h": ra_deg / 15.0, "dec_deg": dec_deg})
+    t0, last, still = time.monotonic(), None, 0.0
+    while time.monotonic() - t0 < 240.0:
+        if abort.is_set():
+            _m8s_json(base, "/mount/stop", {})
+            raise RuntimeError("annulé")
+        time.sleep(1.0)
+        st = _m8s_json(base, "/status")
+        pos = (float(st["ra_h"]) * 15.0, float(st["dec_deg"]))
+        if last is not None:
+            # En suivi, l'AD lue reste fixe ; en mouvement, elle et la Déc varient
+            moved = abs(((pos[0] - last[0]) + 180.0) % 360.0 - 180.0) + abs(pos[1] - last[1])
+            still = still + 1.0 if moved < 0.01 else 0.0
+            if still >= 3.0 and time.monotonic() - t0 > 4.0:
+                time.sleep(1.0)   # amortir les vibrations
+                return
+        last = pos
+    raise RuntimeError("GoTo trop long (4 min)")
+
+
 @router.get("/api/m8s/info")
 async def m8s_info(request: Request) -> JSONResponse:
     return JSONResponse({"addresses": _candidates(request), "current": await _base(request)})

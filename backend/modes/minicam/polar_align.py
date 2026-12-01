@@ -26,6 +26,7 @@ class Phase(Enum):
     LIVE_ALT  = auto()
     LIVE_AZ   = auto()
     VERIFY    = auto()
+    ADJUST    = auto()   # réglage des vis sur l'image (plate solving en boucle)
 
 
 @dataclass
@@ -393,3 +394,141 @@ def error_color(total_arcmin: float) -> tuple[int, int, int]:
         return (220, 150, 50)   # orange
     else:
         return (220, 70, 70)    # red
+
+
+# ---------------------------------------------------------------------------
+# Réglage sur l'image (plate solving en boucle)
+# ---------------------------------------------------------------------------
+# Les vis de la monture (ou les pieds de la table) font pivoter TOUT le
+# support : la vis d'azimut autour de la verticale, la vis de hauteur autour
+# de l'axe Est-Ouest. Monture ou table à l'arrêt, la direction visée par la
+# caméra, exprimée en coordonnées locales (N, E, zénith), ne change que par
+# ces deux rotations : en résolvant une image de référence puis chaque image
+# suivante, on mesure la rotation appliquée, donc l'axe corrigé et l'erreur
+# restante, sans gyroscope. Toutes les étoiles du champ bougent ensemble :
+# n'importe quel champ convient, tant que ces deux rotations l'y déplacent
+# assez et dans des directions distinctes (knob_geometry).
+
+_ZENITH = np.array([0.0, 0.0, 1.0])
+_WEST = np.array([0.0, -1.0, 0.0])   # rotation +θ autour de l'Ouest : le Nord monte
+
+
+def _rotation(axis: np.ndarray, deg: float) -> np.ndarray:
+    a = np.asarray(axis, float) / np.linalg.norm(axis)
+    t = math.radians(deg)
+    k = np.array([[0, -a[2], a[1]], [a[2], 0, -a[0]], [-a[1], a[0], 0]])
+    return np.eye(3) + math.sin(t) * k + (1 - math.cos(t)) * (k @ k)
+
+
+def knob_rotation(d_alt_deg: float, d_az_deg: float) -> np.ndarray:
+    """Rotation du support : hauteur (+ = axe relevé) puis azimut (+ = vers l'Est)."""
+    return _rotation(_ZENITH, d_az_deg) @ _rotation(_WEST, d_alt_deg)
+
+
+def radec_to_local(ra_deg: float, dec_deg: float, t_utc: datetime,
+                   lat_deg: float, lon_deg: float) -> np.ndarray:
+    return _altaz_to_vec(*equatorial_to_horizontal(ra_deg, dec_deg, t_utc, lat_deg, lon_deg))
+
+
+def local_to_radec(v: np.ndarray, t_utc: datetime, lat_deg: float, lon_deg: float) -> tuple[float, float]:
+    """Inverse de radec_to_local (vecteur local N, E, zénith → AD, Déc en °)."""
+    v = np.asarray(v, float) / np.linalg.norm(v)
+    lat = math.radians(lat_deg)
+    # Repère local → équatorial local (x vers le méridien sur l'équateur, z pôle)
+    n, e, z = v
+    sin_dec = z * math.sin(lat) + n * math.cos(lat)
+    dec = math.asin(max(-1.0, min(1.0, sin_dec)))
+    # Angle horaire : ouest positif
+    y = -e
+    x = z * math.cos(lat) - n * math.sin(lat)
+    ha = math.degrees(math.atan2(y, x))
+    lst = (_gmst_deg(t_utc) + lon_deg) % 360.0
+    return (lst - ha) % 360.0, math.degrees(dec)
+
+
+def axis_vector(result: AlignmentResult) -> np.ndarray:
+    return _altaz_to_vec(result.axis_az_deg, result.axis_alt_deg)
+
+
+def axis_errors(axis: np.ndarray, lat_deg: float) -> tuple[float, float, float]:
+    """(ΔAlt, ΔAz, total) en minutes d'arc d'un axe (vecteur local), mêmes
+    conventions qu'AlignmentResult."""
+    az = math.degrees(math.atan2(float(axis[1]), float(axis[0])))
+    alt = math.degrees(math.asin(max(-1.0, min(1.0, float(axis[2])))))
+    d_alt, d_az = (alt - lat_deg) * 60.0, az * 60.0
+    return d_alt, d_az, math.hypot(d_alt, d_az * math.cos(math.radians(lat_deg)))
+
+
+def knob_geometry(c: np.ndarray) -> dict:
+    """Efficacité des vis pour une direction visée c : déplacement du champ
+    par degré de vis (1 = plein effet) et plus petite valeur singulière (0 :
+    les deux vis déplacent le champ dans la même direction, réglage
+    impossible sur ce champ)."""
+    m = np.column_stack([np.cross(_ZENITH, c), np.cross(_WEST, c)])
+    s = np.linalg.svd(m, compute_uv=False)
+    return {"alt": float(np.linalg.norm(m[:, 1])), "az": float(np.linalg.norm(m[:, 0])),
+            "min": float(s[-1]), "ok": bool(s[-1] >= GEOMETRY_MIN)}
+
+
+GEOMETRY_MIN = 0.45   # en dessous, une des vis ne déplace presque plus le champ
+
+
+def measure_knobs(c_ref: np.ndarray, c_now: np.ndarray) -> tuple[float, float]:
+    """Rotation des vis (ΔAlt, ΔAz en °) qui amène la direction visée de
+    c_ref à c_now (moindres carrés, raffinés par Gauss-Newton)."""
+    x = np.zeros(2)
+    for _ in range(4):
+        pred = knob_rotation(x[0], x[1]) @ c_ref
+        r = c_now - pred
+        eps = 1e-3
+        j = np.column_stack([
+            (knob_rotation(x[0] + eps, x[1]) @ c_ref - pred) / eps,
+            (knob_rotation(x[0], x[1] + eps) @ c_ref - pred) / eps])
+        dx, *_ = np.linalg.lstsq(j, r, rcond=None)
+        x += dx
+        if np.abs(dx).max() < 1e-7:
+            break
+    return float(x[0]), float(x[1])
+
+
+def correction_needed(axis: np.ndarray, lat_deg: float) -> tuple[float, float]:
+    """Rotation des vis (ΔAlt, ΔAz en °) qui amène l'axe sur le pôle."""
+    pole = _altaz_to_vec(0.0, lat_deg)
+    x = np.array([-(math.degrees(math.asin(float(axis[2]))) - lat_deg),
+                  -math.degrees(math.atan2(float(axis[1]), float(axis[0])))])
+    for _ in range(4):   # l'azimut et la hauteur ne sont pas tout à fait indépendants
+        cur = knob_rotation(x[0], x[1]) @ axis
+        d_alt, d_az, _ = axis_errors(cur, lat_deg)
+        x -= np.array([d_alt, d_az]) / 60.0
+        if abs(d_alt) + abs(d_az) < 1e-4:
+            break
+    return float(x[0]), float(x[1])
+
+
+# Projection gnomonique (WCS TAN) : pixels du tableau (x vers la droite, y
+# vers le bas, première ligne = haut de l'image, comme le FITS donné au
+# solveur) ↔ AD/Déc, d'après CRVAL/CRPIX/CD de la solution.
+def sky_to_pixel(ra: float, dec: float, wcs: dict) -> tuple[float, float] | None:
+    ra0, dec0 = math.radians(wcs["crval"][0]), math.radians(wcs["crval"][1])
+    a, d = math.radians(ra), math.radians(dec)
+    cosc = math.sin(dec0) * math.sin(d) + math.cos(dec0) * math.cos(d) * math.cos(a - ra0)
+    if cosc <= 0.05:
+        return None   # derrière le plan tangent
+    xi = math.cos(d) * math.sin(a - ra0) / cosc
+    eta = (math.cos(dec0) * math.sin(d) - math.sin(dec0) * math.cos(d) * math.cos(a - ra0)) / cosc
+    cd = np.array(wcs["cd"], float).reshape(2, 2)
+    dx, dy = np.linalg.solve(cd, np.degrees([xi, eta]))
+    return float(dx + wcs["crpix"][0] - 1.0), float(dy + wcs["crpix"][1] - 1.0)
+
+
+def pixel_to_sky(x: float, y: float, wcs: dict) -> tuple[float, float]:
+    cd = np.array(wcs["cd"], float).reshape(2, 2)
+    xi, eta = np.radians(cd @ [x - wcs["crpix"][0] + 1.0, y - wcs["crpix"][1] + 1.0])
+    ra0, dec0 = math.radians(wcs["crval"][0]), math.radians(wcs["crval"][1])
+    rho = math.hypot(xi, eta)
+    c = math.atan(rho)
+    if rho < 1e-12:
+        return wcs["crval"][0], wcs["crval"][1]
+    dec = math.asin(math.cos(c) * math.sin(dec0) + eta * math.sin(c) * math.cos(dec0) / rho)
+    ra = ra0 + math.atan2(xi * math.sin(c), rho * math.cos(dec0) * math.cos(c) - eta * math.sin(dec0) * math.sin(c))
+    return math.degrees(ra) % 360.0, math.degrees(dec)

@@ -887,7 +887,7 @@ LK_WAV.forEach((id) => {
 });
 
 const lkStretch = stretchPanel("lk", "lucky", "lucky-stack");
-camPanel("lk", "lucky"); camPanel("ls", "live"); camPanel("jsk", "jsk"); camPanel("gx", "galaxy");
+camPanel("lk", "lucky"); camPanel("ls", "live"); camPanel("jsk", "jsk"); camPanel("gx", "galaxy"); camPanel("cl", "collim");
 
 // Saturation / CLAHE : envoi au relâchement, ré-affichage immédiat
 const LK_COLOR = { "lk-sat": ["saturation", 2], "lk-cl": ["clahe_clip", 1], "lk-ct": ["clahe_tiles", 0] };
@@ -1264,12 +1264,16 @@ $("gx-lv").addEventListener("change", gxSendFusion);
 gxShowFusion();
 $("gx-stars").addEventListener("input", (e) => $("gx-stars-v").textContent = e.target.value);
 $("gx-sigma").addEventListener("input", (e) => $("gx-sigma-v").textContent = Number(e.target.value).toFixed(1));
+$("gx-kappa").addEventListener("input", (e) => $("gx-kappa-v").textContent = Number(e.target.value).toFixed(1));
+const gxKappaVis = () => { const on = $("gx-stack").value !== "mean"; $("gx-kappa").hidden = $("gx-kappa-l").hidden = !on; };
+$("gx-stack").addEventListener("change", gxKappaVis); gxKappaVis();
 // Empilement caméra propre à Galaxy. Erreur gardée à l'écran : le
 // rafraîchissement du statut (1 s) l'effacerait aussitôt.
 let gxStartError = "";
 function gxStackParams() {
   localStorage.setItem("galaxy.engine", $("gx-engine").value);
   return { engine: $("gx-engine").value, alignment_mode: $("gx-align").value, stacking_method: $("gx-stack").value,
+           stacking_kappa: parseFloat($("gx-kappa").value),
            min_stars: parseInt($("gx-stars").value), star_sigma: parseFloat($("gx-sigma").value) };
 }
 async function gxStartStack(path, extra) {
@@ -1516,19 +1520,12 @@ $("cl-mr").addEventListener("change", () => {
   if (c && c.circle) clPlace(c.circle[0], c.circle[1]);
 });
 
-// Gain / exposition (mêmes routes que l'onglet Capture)
-$("cl-gain").addEventListener("input", (e) => {
-  const v = parseFloat(e.target.value); $("cl-gain-v").textContent = v.toFixed(1); sendGain(v);
-});
-$("cl-exp").addEventListener("input", (e) => {
-  const v = parseFloat(e.target.value); $("cl-exp-v").textContent = v; sendExp(v);
-});
 
 // ── Mise en station (table équatoriale) ────────────────────────────────
 let paState = null;
 let paImgTimer = null;
 // idle : état au démarrage du serveur, avant tout cycle → étape Réglages
-const paPhase = (p) => (p === "verify" ? "capturing" : p.startsWith("live") ? "live" : p === "idle" ? "setup" : p);
+const paPhase = (p) => (p === "verify" ? "capturing" : p.startsWith("live") ? "live" : p === "idle" ? "setup" : p);   // adjust : tel quel
 const paCls = (am) => (Math.abs(am) < 5 ? "pa-ok" : Math.abs(am) < 15 ? "pa-warn" : "pa-bad");
 const paFmt = (am) => {
   const a = Math.abs(am), sg = am >= 0 ? "+" : "−";
@@ -1611,10 +1608,15 @@ $("pa-verify").addEventListener("click", () => polarPost("verify").then(polarRef
 $("pa-l-verify").addEventListener("click", () => polarPost("verify").then(polarRefresh));
 $("pa-setup").addEventListener("click", () => polarPost("phase", { phase: "setup" }).then(polarRefresh));
 $("pa-live").addEventListener("click", () => polarPost("phase", { phase: "live" }).then(polarRefresh));
+$("pa-adjust").addEventListener("click", () => polarPost("phase", { phase: "adjust" }).then(polarRefresh));
+$("pa-a-back").addEventListener("click", () => polarPost("phase", { phase: "result" }).then(polarRefresh));
+$("pa-a-verify").addEventListener("click", () => polarPost("verify").then(polarRefresh));
+$("pa-goto").addEventListener("click", () => polarPost("goto").then(polarRefresh));
 $("pa-l-back").addEventListener("click", () => polarPost("phase", { phase: "result" }).then(polarRefresh));
 
 // Image de la source de résolution (pendant réglages et poses)
 $("pa-image").addEventListener("error", () => {
+  if (paImgAdjust) return;   // pas encore d'image annotée (204) : on garde la précédente
   $("pa-image").style.visibility = "hidden";
   $("pa-status").textContent = $("pa-source").value === "camera"
     ? "Pas d'image de la caméra principale" : "MiniCam injoignable (vérifier minicam.address)";
@@ -1623,10 +1625,16 @@ $("pa-image").addEventListener("load", () => {
   $("pa-image").style.visibility = "";
   if ($("pa-status").textContent.includes("injoignable") || $("pa-status").textContent.startsWith("Pas d'image")) $("pa-status").textContent = "";
 });
-function paSourceImage(on) {
+let paImgAdjust = false;
+function paSourceImage(on, adjust = false) {
   const img = $("pa-image");
   if (paImgTimer) { clearInterval(paImgTimer); paImgTimer = null; }
+  paImgAdjust = adjust;
   if (!on) { if (img.getAttribute("src")) img.removeAttribute("src"); return; }
+  if (adjust) {   // image résolue + flèches, renouvelée à chaque résolution
+    const tick = () => { img.src = "/api/polar/adjust.jpg?t=" + Date.now(); };
+    tick(); paImgTimer = setInterval(tick, 1000); return;
+  }
   if ($("pa-source").value === "camera") { img.src = "/preview.mjpeg"; return; }
   const tick = () => { img.src = "/api/minicam/finder_frame.jpg?t=" + Date.now(); };
   tick(); paImgTimer = setInterval(tick, 1000);
@@ -1681,7 +1689,8 @@ function polarRender(s) {
   $("pa-chart").style.display = chart ? "" : "none";
   $("pa-image").style.display = chart ? "none" : "";
   if (chart) { paSourceImage(false); drawPolarChart(s); }
-  else if (!paImgTimer && !($("pa-image").getAttribute("src") || "").includes("mjpeg")) paSourceImage(true);
+  else if (ph === "adjust") { if (!paImgAdjust || !paImgTimer) paSourceImage(true, true); }
+  else if (paImgAdjust || (!paImgTimer && !($("pa-image").getAttribute("src") || "").includes("mjpeg"))) paSourceImage(true);
   $("pa-clock").textContent = `Heure de calcul ${s.clock.utc.replace("T", " ").slice(0, 19)} UTC` +
     (Math.abs(s.clock.offset_s) > 2 ? ` (recalée de ${s.clock.offset_s} s sur ce navigateur)` : "");
   $("pa-optics").textContent = `${s.optics.scale_arcsec}"/px (pixel effectif ${s.optics.pixel_um} µm)`;
@@ -1718,6 +1727,37 @@ function polarRender(s) {
       (r.outliers_indices && r.outliers_indices.length ? ` · poses douteuses : ${r.outliers_indices.map((i) => "#" + (i + 1)).join(", ")}` : "");
     $("pa-live").disabled = !s.imu.has_target;
     $("pa-live").title = s.imu.has_target ? "" : "Pas d'IMU MiniCam pendant les poses";
+    // Efficacité des vis au dernier pointage du cycle (réglage sur l'image)
+    const g = s.geometry, gt = s.goto || {};
+    $("pa-goto").hidden = !gt.available;
+    $("pa-goto").disabled = gt.state === "running";
+    $("pa-goto").textContent = gt.state === "running" ? "GoTo Polaire en cours…" : "GoTo Polaire";
+    $("pa-geo").textContent = (g ? (g.ok
+        ? `Champ favorable au réglage sur l'image (vis de hauteur ${Math.round(g.alt * 100)} %, d'azimut ${Math.round(g.az * 100)} %).`
+        : `⚠ Champ défavorable : ${g.alt < g.az ? "la vis de hauteur" : "la vis d'azimut"} n'y déplace presque pas les étoiles. ` +
+          (gt.available ? "GoTo Polaire d'abord." : s.support === "mount" ? "Pointez vers la Polaire ou le méridien à mi-hauteur." : "Prochain cycle : visez le méridien ou la Polaire, loin de l'horizon Est/Ouest et du zénith."))
+      : "") + (gt.state && gt.state !== "running" && gt.state !== "done" ? ` ⚠ GoTo ${gt.state}` : gt.state === "done" ? " GoTo Polaire terminé." : "");
+  }
+  if (ph === "adjust") {
+    const a = s.adjust || {}, mount = s.support === "mount";
+    $("pa-a-instr").textContent = a.blocked
+      ? "⚠ " + a.error + ". " + ((s.goto || {}).available ? "Revenez au Résultat et faites GoTo Polaire."
+        : mount ? "Pointez vers la Polaire ou le méridien à mi-hauteur, puis relancez." : "Refaites un cycle en visant le méridien ou la Polaire.")
+      : !a.ref
+      ? (a.error ? "⚠ " + a.error + " — nouvel essai…" : "Image de référence en cours : ne touchez pas encore aux vis.")
+      : "Tournez les vis : les flèches et les valeurs se mettent à jour à chaque image résolue. Amenez l'étoile cerclée dans la cible.";
+    if (a.ref) {
+      $("pa-a-total").textContent = `${a.total_arcmin.toFixed(1)}'`; $("pa-a-total").className = paCls(a.total_arcmin);
+      $("pa-a-alt").textContent = paFmt(a.delta_alt_arcmin); $("pa-a-alt").className = paCls(a.delta_alt_arcmin);
+      $("pa-a-az").textContent = paFmt(a.delta_az_arcmin); $("pa-a-az").className = paCls(a.delta_az_arcmin);
+      $("pa-a-alt-hint").textContent = Math.abs(a.delta_alt_arcmin) < 1 ? "✓ OK" : a.alt_hint;
+      $("pa-a-az-hint").textContent = Math.abs(a.delta_az_arcmin) < 1 ? "✓ OK" : a.az_hint;
+      paGauge("pa-ga-alt", a.delta_alt_arcmin); paGauge("pa-ga-az", a.delta_az_arcmin);
+    }
+    const geo = a.geometry && !a.geometry.ok ? " · ⚠ champ défavorable : valeurs peu fiables" : "";
+    const trk = { stopped: " · suivi de la monture coupé (rétabli en sortant)", manual: " · ⚠ coupez le suivi de la monture", off: "" }[a.tracking] || "";
+    $("pa-a-note").textContent = (a.ref ? `${a.solves} images résolues · ${a.cycle_s} s par image · tourné : hauteur ${a.turned_alt_arcmin}', azimut ${a.turned_az_arcmin}'` : "") +
+      (a.ref && a.error ? ` · ⚠ ${a.error}` : "") + trk + geo + (mount ? "" : " · table à l'arrêt");
   }
   if (ph === "live") {
     $("pa-live-imu").textContent = s.imu.connected ? "IMU MiniCam connectée" : "⚠ IMU MiniCam non connectée";

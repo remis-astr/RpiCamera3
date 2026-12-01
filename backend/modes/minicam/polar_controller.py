@@ -12,6 +12,11 @@ mesurent l'axe polaire physique). Déroulé, comme dans Rpicamera2 :
   3. RESULT     : écart ΔAlt/ΔAz de l'axe au pôle + sens de correction.
   4. LIVE       : réglage des pieds en direct via l'IMU du MiniCam (écart à
                   l'orientation cible calculée depuis la dernière pose).
+  4'. ADJUST    : réglage sur l'image : support à l'arrêt (table arrêtée,
+                  suivi de la monture coupé), plate solving en boucle ; le
+                  déplacement du champ depuis l'image de référence donne la
+                  rotation faite aux vis, donc l'erreur restante, affichée en
+                  flèches sur l'image (polar_align.measure_knobs).
   5. VERIFY     : nouveau cycle de poses pour vérifier.
 
 Support : table (course ~14°, déplacée à la main) ou monture équatoriale
@@ -42,10 +47,13 @@ import numpy as np
 from backend.modes.minicam.imu_client import IMUClient
 from backend.modes.minicam.platesolve import PlateSolver
 from backend.modes.minicam.polar_align import (Capture, Phase, PolarAlignmentState,
-                                               compute_axis, compute_target_imu_state,
+                                               axis_errors, axis_vector, compute_axis,
+                                               compute_target_imu_state, correction_needed,
                                                direction_hint, imu_state_from_quaternion,
-                                               live_deviation, polaris_hour_angle_deg,
-                                               polaris_position)
+                                               knob_geometry, knob_rotation, live_deviation,
+                                               local_to_radec, measure_knobs, pixel_to_sky,
+                                               polaris_hour_angle_deg, polaris_position,
+                                               radec_to_local, sky_to_pixel)
 
 log = logging.getLogger(__name__)
 
@@ -66,7 +74,8 @@ DEFAULT_SETTINGS = {
 
 class PolarController:
     def __init__(self, settings_path: Path, minicam_url_getter=None,
-                 preview_getter=None, camera_binned_getter=None, ra_rotator=None):
+                 preview_getter=None, camera_binned_getter=None, ra_rotator=None,
+                 mount_tracking=None, mount_goto=None):
         self._settings_path = Path(settings_path)
         self.settings = dict(DEFAULT_SETTINGS)
         self._load()
@@ -83,6 +92,16 @@ class PolarController:
         self.clock_offset_s = 0.0      # heure navigateur − heure système
         self._imu: IMUClient | None = None
         self._ra_rotator = ra_rotator   # (deg, sens, abort, progress) → ° parcourus
+        self._mount_tracking = mount_tracking   # (None → état du suivi | bool → le règle)
+        self._mount_goto = mount_goto           # (ra_deg, dec_deg, abort) → GoTo terminé
+        # Réglage sur l'image
+        self._adj_thread: threading.Thread | None = None
+        self._adj_stop = threading.Event()
+        self._adj_jpeg: bytes | None = None
+        self._track_restore = False
+        self.adjust: dict = {}
+        self.geometry: dict | None = None     # efficacité des vis au dernier pointage du cycle
+        self.goto_state = ""
         self._abort = threading.Event()
         self._auto_thread: threading.Thread | None = None
         self.auto_stage = ""           # "" | rotation | pose
@@ -163,6 +182,7 @@ class PolarController:
     def start_cycle(self, verify: bool = False) -> None:
         if self.auto_running or self.solving:
             raise RuntimeError("cycle en cours : Annuler d'abord")
+        self.stop_adjust()
         with self._lock:
             self.state.reset_cycle()
             self.state.n_captures = int(self.settings["n_captures"])
@@ -213,6 +233,7 @@ class PolarController:
             self.auto_stage, self.auto_progress = "", 0.0
 
     def cancel(self) -> None:
+        self.stop_adjust()
         self._abort.set()
         self._need_rotate = False
         with self._lock:
@@ -221,9 +242,14 @@ class PolarController:
             self.error = ""
 
     def set_phase(self, name: str) -> None:
-        phase = {"setup": Phase.SETUP, "result": Phase.RESULT, "live": Phase.LIVE_ALT}[name]
-        if phase in (Phase.RESULT, Phase.LIVE_ALT) and self.state.result is None:
+        phase = {"setup": Phase.SETUP, "result": Phase.RESULT, "live": Phase.LIVE_ALT,
+                 "adjust": Phase.ADJUST}[name]
+        if phase in (Phase.RESULT, Phase.LIVE_ALT, Phase.ADJUST) and self.state.result is None:
             raise RuntimeError("aucun résultat")
+        if phase == Phase.ADJUST:
+            self.start_adjust()
+            return
+        self.stop_adjust()
         self.state.phase = phase
         if phase == Phase.LIVE_ALT:
             self._ensure_imu()
@@ -327,9 +353,208 @@ class PolarController:
         self.state.history.append(result)
         self.state.target_imu = (compute_target_imu_state(result, self.state.imu_reference)
                                  if self.state.imu_reference is not None else None)
+        last = self.state.captures[-1]
+        self.geometry = knob_geometry(radec_to_local(last.ra_deg, last.dec_deg, last.timestamp_utc,
+                                                     float(s["lat"]), float(s["lon"])))
         self.state.phase = Phase.RESULT
 
+    # ── Réglage sur l'image ──────────────────────────────────────────────
+    def start_adjust(self) -> None:
+        if self.state.result is None:
+            raise RuntimeError("aucun résultat")
+        if self.auto_running or self.solving:
+            raise RuntimeError("cycle en cours")
+        if self._adj_thread is not None and self._adj_thread.is_alive():
+            self.state.phase = Phase.ADJUST
+            return
+        self._adj_stop.clear()
+        self._adj_jpeg = None
+        self.adjust = {"ref": False, "solves": 0, "error": "", "tracking": ""}
+        self.state.phase = Phase.ADJUST
+        self._adj_thread = threading.Thread(target=self._adjust_worker, daemon=True, name="polar-adjust")
+        self._adj_thread.start()
+
+    def stop_adjust(self) -> None:
+        self._adj_stop.set()
+        t = self._adj_thread
+        if t is not None and t.is_alive() and t is not threading.current_thread():
+            t.join(timeout=70)
+        self._adj_thread = None
+        self._restore_tracking()
+
+    def _stop_tracking(self) -> None:
+        """Monture : le champ ne doit bouger que par les vis → suivi coupé
+        pendant le réglage (rétabli en sortant). Table : arrêtée par l'utilisateur."""
+        if not self.is_mount:
+            return
+        if self._mount_tracking is None:
+            self.adjust["tracking"] = "manual"
+            return
+        try:
+            if self._mount_tracking(None):
+                self._mount_tracking(False)
+                self._track_restore = True
+                self.adjust["tracking"] = "stopped"
+            else:
+                self.adjust["tracking"] = "off"
+        except Exception as exc:
+            log.warning("Suivi de la monture non coupé : %s", exc)
+            self.adjust["tracking"] = "manual"
+
+    def _restore_tracking(self) -> None:
+        if self._track_restore and self._mount_tracking is not None:
+            try:
+                self._mount_tracking(True)
+            except Exception as exc:
+                log.warning("Suivi de la monture non rétabli : %s", exc)
+        self._track_restore = False
+
+    def _adjust_worker(self) -> None:
+        s = self.settings
+        lat, lon = float(s["lat"]), float(s["lon"])
+        axis0 = axis_vector(self.state.result)
+        ref = None
+        hint = (self.state.captures[-1].ra_deg, self.state.captures[-1].dec_deg) if self.state.captures else None
+        self._stop_tracking()
+        if self.adjust.get("tracking") == "stopped":
+            time.sleep(2.0)   # la monture s'immobilise
+        while not self._adj_stop.is_set():
+            t0 = time.perf_counter()
+            try:
+                t_img = self.now_utc()
+                img = self._grab()
+                focal, pixel, stars = self._optics()
+                solver = PlateSolver(pixel_size_um=pixel, max_stars=stars, timeout_s=30.0)
+                res = (solver.solve(img, focal, hint_ra=hint[0], hint_dec=hint[1], hint_radius_deg=10.0)
+                       if hint else solver.solve(img, focal))
+                if self._adj_stop.is_set():
+                    break
+                if not res.success or res.wcs is None:
+                    self.adjust["error"] = res.error or "résolution échouée"
+                    time.sleep(1.0)
+                    continue
+                hint = (res.ra_deg, res.dec_deg)
+                c = radec_to_local(res.ra_deg, res.dec_deg, t_img, lat, lon)
+                if ref is None:
+                    geo = knob_geometry(c)
+                    self.adjust["geometry"] = geo
+                    if not geo["ok"]:
+                        # Les deux vis y déplacent le champ dans la même direction :
+                        # leur rotation n'est pas mesurable, les valeurs seraient fausses
+                        self.adjust["error"] = ("champ défavorable : "
+                                                + ("la vis de hauteur" if geo["alt"] < geo["az"] else "la vis d'azimut")
+                                                + " n'y déplace presque pas les étoiles")
+                        self.adjust["blocked"] = True
+                        break
+                    ref = c
+                d_alt_k, d_az_k = measure_knobs(ref, c)
+                axis = knob_rotation(d_alt_k, d_az_k) @ axis0
+                e_alt, e_az, total = axis_errors(axis, lat)
+                need = correction_needed(axis, lat)
+                hints = self._hints(e_alt, e_az)
+                self._adj_jpeg = self._draw_adjust(img, res.wcs, t_img, need, (e_alt, e_az, total), hints)
+                self.adjust.update({
+                    "ref": True, "error": "", "solves": self.adjust["solves"] + 1,
+                    "delta_alt_arcmin": round(e_alt, 2), "delta_az_arcmin": round(e_az, 2),
+                    "total_arcmin": round(total, 2), "alt_hint": hints[0], "az_hint": hints[1],
+                    "turned_alt_arcmin": round(d_alt_k * 60, 1), "turned_az_arcmin": round(d_az_k * 60, 1),
+                    "cycle_s": round(time.perf_counter() - t0, 1)})
+            except Exception as exc:
+                log.exception("Réglage sur l'image : pose en échec")
+                self.adjust["error"] = str(exc)
+                if self._adj_stop.wait(2.0):
+                    break
+
+    def _draw_adjust(self, img, wcs, t, need, errs, hints) -> bytes | None:
+        """Image résolue + étoile repère (la plus brillante près du centre),
+        cible où elle doit arriver une fois les vis tournées, et les deux
+        composantes : vis de hauteur, vis d'azimut."""
+        s = self.settings
+        lat, lon = float(s["lat"]), float(s["lon"])
+        h, w = img.shape[:2]
+        out = img.copy()
+        u = max(1, round(w / 900))   # épaisseurs et textes à l'échelle de l'image
+        gray = cv2.GaussianBlur(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), (0, 0), 1.5)
+        y0, y1, x0, x1 = h // 4, 3 * h // 4, w // 4, 3 * w // 4
+        _, mx, _, loc = cv2.minMaxLoc(gray[y0:y1, x0:x1])
+        star = (loc[0] + x0, loc[1] + y0) if mx > np.median(gray) + 25 else (w // 2, h // 2)
+        ra, dec = pixel_to_sky(star[0], star[1], wcs)
+        sv = radec_to_local(ra, dec, t, lat, lon)
+
+        def target(d_alt, d_az):
+            # Le support tourne de R : l'étoile (fixe) apparaît là où R⁻¹·s était
+            v = knob_rotation(d_alt, d_az).T @ sv
+            return sky_to_pixel(*local_to_radec(v, t, lat, lon), wcs)
+
+        def clip(p):
+            # Cible hors champ : flèche arrêtée au bord, dans la bonne direction
+            if p is None:
+                return None
+            dx, dy = p[0] - star[0], p[1] - star[1]
+            fx = min(1.0, (w - 8 - star[0]) / dx) if dx > 0 else min(1.0, (star[0] - 8) / -dx) if dx < 0 else 1.0
+            fy = min(1.0, (h - 8 - star[1]) / dy) if dy > 0 else min(1.0, (star[1] - 8) / -dy) if dy < 0 else 1.0
+            k = max(0.0, min(fx, fy))
+            return (int(round(star[0] + dx * k)), int(round(star[1] + dy * k))), k < 1.0
+
+        e_alt, e_az, total = errs
+        col = (100, 200, 60) if total < 5 else (50, 150, 220) if total < 15 else (70, 70, 220)   # BGR
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        for (d_alt, d_az), c, label in (((need[0], 0.0), (255, 200, 0), f"hauteur {e_alt:+.1f}'"),
+                                        ((0.0, need[1]), (255, 0, 200), f"azimut {e_az:+.1f}'")):   # BGR
+            r = clip(target(d_alt, d_az))
+            if r and abs(d_alt) + abs(d_az) > 1 / 600:
+                p, cut = r
+                cv2.arrowedLine(out, star, p, c, 2 * u, cv2.LINE_AA, tipLength=0.08)
+                cv2.putText(out, label + (" (hors champ)" if cut else ""), (p[0] + 6 * u, p[1] - 6 * u),
+                            font, 0.5 * u, c, u, cv2.LINE_AA)
+        r = clip(target(*need))
+        if r:
+            p, _ = r
+            cv2.circle(out, p, 14 * u, col, 2 * u, cv2.LINE_AA)
+            cv2.drawMarker(out, p, col, cv2.MARKER_CROSS, 40 * u, u, cv2.LINE_AA)
+        cv2.circle(out, star, 10 * u, (255, 255, 255), u, cv2.LINE_AA)
+        lines = [(f"Erreur restante {total:.1f}'", col[::-1]),
+                 (f"Hauteur {e_alt:+.1f}'  {hints[0]}", (0, 200, 255)),
+                 (f"Azimut {e_az:+.1f}'  {hints[1]}", (200, 0, 255)),
+                 ("Amener l'étoile cerclée dans la cible", (240, 240, 240))]
+        from PIL import Image, ImageDraw
+
+        from backend.astrometry.skycal import _font
+        pil = Image.fromarray(cv2.cvtColor(out, cv2.COLOR_BGR2RGB))
+        dr = ImageDraw.Draw(pil)
+        f = _font(16 * u)
+        for i, (txt, rgb) in enumerate(lines):
+            dr.text((10 * u, (8 + 22 * i) * u), txt, font=f, fill=rgb, stroke_width=3 * u, stroke_fill=(0, 0, 0))
+        out = cv2.cvtColor(np.asarray(pil), cv2.COLOR_RGB2BGR)
+        ok, buf = cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        return buf.tobytes() if ok else None
+
+    def adjust_jpeg(self) -> bytes | None:
+        return self._adj_jpeg
+
+    def goto_pole(self) -> None:
+        """Monture + M8S : GoTo vers la Polaire (vis efficaces toutes deux)."""
+        if self._mount_goto is None or not self.is_mount:
+            raise RuntimeError("GoTo réservé à la monture pilotée par le M8S")
+        if self.goto_state == "running":
+            raise RuntimeError("GoTo déjà en cours")
+        self.stop_adjust()
+        self.state.phase = Phase.RESULT
+        ra, dec = polaris_position(self.now_utc())
+        self.goto_state = "running"
+
+        def run():
+            try:
+                self._mount_goto(ra, dec, self._abort)
+                self.goto_state = "done"
+            except Exception as exc:
+                log.warning("GoTo Polaire : %s", exc)
+                self.goto_state = f"erreur : {exc}"
+        self._abort.clear()
+        threading.Thread(target=run, daemon=True, name="polar-goto").start()
+
     def shutdown(self) -> None:
+        self.stop_adjust()
         if self._imu is not None:
             self._imu.stop()
 
@@ -337,11 +562,14 @@ class PolarController:
     def _result_dict(self, r) -> dict:
         d = asdict(r)
         d["timestamp"] = r.timestamp.isoformat()
-        d["alt_hint"], d["az_hint"] = direction_hint(r.delta_az_arcmin, r.delta_alt_arcmin)
-        if self.is_mount:   # vis de réglage de la monture plutôt que pieds de la table
-            d["alt_hint"] = ("↓ Baisser l'axe polaire" if r.delta_alt_arcmin > 0 else "↑ Lever l'axe polaire") + " (vis de hauteur)"
-            d["az_hint"] = ("← Tourner l'axe vers l'Ouest" if r.delta_az_arcmin > 0 else "→ Tourner l'axe vers l'Est") + " (vis d'azimut)"
+        d["alt_hint"], d["az_hint"] = self._hints(r.delta_alt_arcmin, r.delta_az_arcmin)
         return d
+
+    def _hints(self, d_alt: float, d_az: float) -> tuple[str, str]:
+        if self.is_mount:   # vis de réglage de la monture plutôt que pieds de la table
+            return (("↓ Baisser l'axe polaire" if d_alt > 0 else "↑ Lever l'axe polaire") + " (vis de hauteur)",
+                    ("← Tourner l'axe vers l'Ouest" if d_az > 0 else "→ Tourner l'axe vers l'Est") + " (vis d'azimut)")
+        return direction_hint(d_az, d_alt)
 
     def status(self) -> dict:
         st = self.state
@@ -372,6 +600,9 @@ class PolarController:
                     "connected": self._imu is not None and self._imu.connected,
                     "has_target": st.target_imu is not None},
             "live": live,
+            "adjust": dict(self.adjust) if st.phase == Phase.ADJUST else None,
+            "geometry": self.geometry,
+            "goto": {"available": self.is_mount and self._mount_goto is not None, "state": self.goto_state},
             "polaris": {"ha_deg": round(polaris_hour_angle_deg(now, float(self.settings["lon"])), 3),
                         "rho_arcmin": round((90.0 - polaris_dec) * 60.0, 2)},
             "clock": {"utc": now.isoformat(timespec="seconds"),

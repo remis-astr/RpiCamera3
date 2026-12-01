@@ -13,10 +13,10 @@
     <button class="tab active" data-view="capture">Capture</button>
     <button class="tab" data-view="minicam" hidden id="tab-minicam">MiniCam</button>
     <button class="tab mode-tab" data-view="lucky">Lucky</button>
-    <button class="tab mode-tab" data-view="live">Live</button>
+    <button class="tab mode-tab" data-view="live">Live Stack</button>
     <button class="tab mode-tab" data-view="jsk">JSK</button>
     <button class="tab mode-tab" data-view="galaxy">Galaxy</button>
-    <button class="tab mode-tab" data-view="collim">Collim</button>
+    <button class="tab mode-tab" data-view="collim">Collimation</button>
     <button class="tab mode-tab" data-view="polar">Polar</button>
     <button class="tab mode-tab" data-view="guide" title="Monture M8S : GoTo catalogue, suivi, raquette, plate solve, autoguidage">Guidage</button>
     <button class="tab" data-view="gallery">Galerie</button>
@@ -224,7 +224,18 @@
     </div>
     <aside class="controls">
       <div class="ctrl cam-ctrl" id="lk-cam"></div>
-      <div class="ctrl">
+      <fieldset class="rec">
+        <legend>Source : caméra ou rejeu</legend>
+        <div class="actions">
+          <button class="btn" id="lk-live">▶ Caméra</button>
+          <label style="font-size:.78rem" title="Enregistre aussi les images brutes en SER pendant le live"><input type="checkbox" id="lk-recser"> + SER</label>
+          <button class="btn stop" id="lk-stop">■ Stop</button>
+        </div>
+        <div class="pick"><button class="btn" id="lk-browse">📂 Parcourir…</button><span class="pick-name" id="lk-picked">aucun rejeu choisi</span></div>
+        <button class="btn" id="lk-replay" title="Vidéo SER">▶ Rejouer</button>
+      </fieldset>
+      <fieldset class="rec">
+        <legend>Empilement</legend>
         <label>Méthode</label>
         <select id="lk-method">
           <option value="elite">Élite : les N meilleures de la session (planètes)</option>
@@ -237,9 +248,7 @@
           <input type="range" id="lk-keep" min="5" max="100" step="5" value="20">
         </div>
         <p class="pa-note" id="lk-pool-info">Réglable aussi pendant le live.</p>
-      </div>
-      <div class="ctrl">
-        <label>Alignement</label>
+        <label style="margin-top:.6rem">Alignement</label>
         <select id="lk-align">
           <option value="on">Multi-points (recommandé)</option>
           <option value="off">Aucun (images telles quelles)</option>
@@ -254,7 +263,7 @@
         <input type="range" id="lk-ps" min="12" max="64" step="4" value="20">
         <label>Rayon de recherche <span id="lk-sr-v">8</span> px</label>
         <input type="range" id="lk-sr" min="4" max="32" step="1" value="8">
-      </div>
+      </fieldset>
       <fieldset class="rec" id="lk-wav">
         <legend>Ondelettes (aperçu + PNG, FITS brut)</legend>
         <label>1 — détail fin <span id="lk-w1-v">0</span></label>
@@ -270,7 +279,7 @@
       </fieldset>
       <fieldset class="rec stretch" id="lk-stretch" data-legend="Étirement (aperçu + PNG, FITS brut)"></fieldset>
       <fieldset class="rec" id="lk-color">
-        <legend>Couleur et contraste local (aperçu + PNG)</legend>
+        <legend>Couleur et contraste local (aperçu + PNG, FITS brut)</legend>
         <label><input type="checkbox" id="lk-wb-auto" checked> Balance des blancs auto à chaque stack</label>
         <div class="actions"><button class="btn" id="lk-wb-once" title="Neutralise la couleur moyenne de l'objet sur le dernier stack">Balance auto maintenant</button></div>
         <label>Gain rouge <span id="lk-wbr-v">1.00</span></label>
@@ -285,17 +294,9 @@
         <input type="range" id="lk-ct" min="2" max="32" step="1" value="8">
       </fieldset>
       <div class="actions">
-        <button class="btn" id="lk-live">▶ Live</button>
-        <label style="font-size:.78rem"><input type="checkbox" id="lk-recser"> + SER</label>
-        <button class="btn stop" id="lk-stop">■ Stop</button>
         <button class="btn" id="lk-save-png">💾 PNG</button>
         <button class="btn" id="lk-save-fits">💾 FITS</button>
       </div>
-      <fieldset class="rec">
-        <legend>Rejeu fichier SER</legend>
-        <div class="pick"><button class="btn" id="lk-browse">📂 Parcourir…</button><span class="pick-name" id="lk-picked">aucun fichier choisi</span></div>
-        <button class="btn" id="lk-replay">▶ Rejouer</button>
-      </fieldset>
       <p id="lk-status"></p>
     </aside>
   </section>
@@ -307,14 +308,22 @@
     </div>
     <aside class="controls">
       <div class="ctrl cam-ctrl" id="ls-cam"></div>
-      <div class="ctrl">
+      <fieldset class="rec">
+        <legend>Source : caméra ou rejeu</legend>
+        <div class="actions">
+          <button class="btn" id="ls-live">▶ Caméra</button>
+          <button class="btn stop" id="ls-stop">■ Stop</button>
+        </div>
+        <div class="pick"><button class="btn" id="ls-browse">📂 Parcourir…</button><span class="pick-name" id="ls-picked">aucun rejeu choisi</span></div>
+        <button class="btn" id="ls-replay" title="Dossier de poses DNG/FITS (ou une pose : tout son dossier) ou vidéo SER">▶ Rejouer</button>
+      </fieldset>
+      <fieldset class="rec">
+        <legend>Empilement</legend>
         <label>Moteur</label>
         <select id="ls-engine">
           <option value="rpicamera3">Rpicamera3 (rapide)</option>
           <option value="multicam">Multicam DSO (qualité, ~2 s/pose)</option>
         </select>
-      </div>
-      <div class="ctrl">
         <label>Alignement</label>
         <select id="ls-align">
           <option value="rotation">Rotation (recommandé)</option>
@@ -322,38 +331,25 @@
           <option value="affine">Affine</option>
           <option value="none">Aucun (images telles quelles)</option>
         </select>
-      </div>
-      <div class="ctrl">
-        <label>Empilement</label>
+        <label>Étoiles min <span id="ls-stars-v">10</span></label>
+        <input type="range" id="ls-stars" min="3" max="50" step="1" value="10">
+        <label>Seuil de détection <span id="ls-sigma-v">5.0</span> σ <span class="pa-note">(plus bas = plus d'étoiles faibles, et de bruit)</span></label>
+        <input type="range" id="ls-sigma" min="2" max="15" step="0.5" value="5">
+        <label>Combinaison</label>
         <select id="ls-stack">
           <option value="mean">Moyenne</option>
           <option value="kappa_sigma">Kappa-sigma</option>
           <option value="winsorized">Winsorisé</option>
         </select>
-      </div>
-      <div class="ctrl">
-        <label>Étoiles min <span id="ls-stars-v">10</span></label>
-        <input type="range" id="ls-stars" min="3" max="50" step="1" value="10">
-      </div>
-      <div class="ctrl">
-        <label>Seuil de détection <span id="ls-sigma-v">5.0</span> σ <span class="pa-note">(plus bas = plus d'étoiles faibles, et de bruit)</span></label>
-        <input type="range" id="ls-sigma" min="2" max="15" step="0.5" value="5">
         <label id="ls-kappa-l">Kappa <span id="ls-kappa-v">2.5</span> <span class="pa-note">(rejet des pixels aberrants)</span></label>
         <input type="range" id="ls-kappa" min="1" max="5" step="0.1" value="2.5">
-      </div>
-      <fieldset class="rec stretch" id="ls-stretch" data-legend="Étirement (affichage + PNG)"></fieldset>
+      </fieldset>
+      <fieldset class="rec stretch" id="ls-stretch" data-legend="Étirement (aperçu + PNG, FITS brut)"></fieldset>
       <fieldset class="rec" id="ls-color" data-legend="Couleur et finition (aperçu + PNG, FITS brut)"></fieldset>
       <div class="actions">
-        <button class="btn" id="ls-live">▶ Live</button>
-        <button class="btn stop" id="ls-stop">■ Stop</button>
         <button class="btn" id="ls-save-png">💾 PNG</button>
         <button class="btn" id="ls-save-fits">💾 FITS</button>
       </div>
-      <fieldset class="rec">
-        <legend>Rejeu : vidéo SER ou dossier de poses FITS/DNG</legend>
-        <div class="pick"><button class="btn" id="ls-browse">📂 Parcourir…</button><span class="pick-name" id="ls-picked">aucun fichier choisi</span></div>
-        <button class="btn" id="ls-replay">▶ Rejouer</button>
-      </fieldset>
       <p id="ls-status"></p>
     </aside>
   </section>
@@ -365,8 +361,18 @@
     </div>
     <aside class="controls">
       <div class="ctrl cam-ctrl" id="jsk-cam"></div>
-      <div class="ctrl">
-        <label>Empilement</label>
+      <fieldset class="rec">
+        <legend>Source : caméra ou rendu d'un fichier</legend>
+        <div class="actions">
+          <button class="btn" id="jsk-preview" title="Traitement en direct sans enregistrer : pour régler">▶ Aperçu</button>
+          <button class="btn" id="jsk-live" title="Enregistre le flux traité en MP4 (démarre le live si besoin)">⏺ Enregistrer</button>
+          <button class="btn stop" id="jsk-stop">■ Stop</button>
+        </div>
+        <div class="pick"><button class="btn" id="jsk-browse">📂 Parcourir…</button><span class="pick-name" id="jsk-picked">aucun rejeu choisi</span></div>
+        <button class="btn" id="jsk-replay" title="Vidéo SER ou série de poses DNG/FITS (dossier, ou une pose : toute sa série), rendue en MP4 traité">⏺ Rendre en MP4</button>
+      </fieldset>
+      <fieldset class="rec">
+        <legend>Empilement</legend>
         <select id="jsk-acc" title="Fenêtre : moyenne des N dernières images. Cumul : moyenne de tout depuis le départ.">
           <option value="window">Fenêtre glissante</option><option value="cumul">Cumul (∞)</option>
         </select>
@@ -376,24 +382,26 @@
           <input type="checkbox" id="jsk-ema-on"> Traînées (EMA)</label>
         <div id="jsk-ema" hidden><label>Nouvelle image <span id="jsk-ea-v">20</span> % <span class="pa-note" id="jsk-ea-n"></span></label>
           <input type="range" id="jsk-ea" min="1" max="90" step="1" value="20"></div>
-      </div>
-      <div class="ctrl">
+      </fieldset>
+      <fieldset class="rec">
+        <legend>HDR et fond</legend>
         <label title="Versions de l'image écrêtées à 0, 1, 2… diaphragmes sous la saturation (noir retiré), moyennées avec les poids ci-dessous. 1 = image linéaire.">Niveaux HDR <span id="jsk-lv-v">3</span></label>
         <input type="range" id="jsk-lv" min="1" max="8" step="1" value="3">
         <div id="jsk-weights"></div>
         <label style="margin-top:.4rem" title="Retiré en plus du noir du capteur (lueur de fond, pollution lumineuse)">Fond retiré <span id="jsk-bg-v">0</span> ADU</label>
         <input type="range" id="jsk-bg" min="0" max="400" step="5" value="0">
-      </div>
-      <div class="ctrl">
-        <label>Débruitage</label>
+      </fieldset>
+      <fieldset class="rec">
+        <legend>Débruitage</legend>
         <select id="jsk-dn">
           <option value="0">OFF</option><option value="1">Médiane 3×3</option><option value="2">Gaussien</option>
         </select>
         <div id="jsk-ds-wrap" hidden><label style="margin-top:.4rem">Force <span id="jsk-ds-v">2</span></label>
           <input type="range" id="jsk-ds" min="1" max="3" step="1" value="2"></div>
-      </div>
-      <div class="ctrl">
-        <label><input type="checkbox" id="jsk-col"> Couleur / contraste</label>
+      </fieldset>
+      <fieldset class="rec">
+        <legend>Couleur et contraste</legend>
+        <label><input type="checkbox" id="jsk-col"> Activer</label>
         <div class="wb-row"><span>Rouge</span>
           <input type="range" id="jsk-r" min="0.5" max="2" step="0.01" value="1.0">
           <input type="number" id="jsk-r-v" min="0.5" max="2" step="0.01" value="1.00" inputmode="decimal"></div>
@@ -405,10 +413,11 @@
           <input type="number" id="jsk-b-v" min="0.5" max="2" step="0.01" value="1.00" inputmode="decimal"></div>
         <label>Contraste <span id="jsk-ct-v">1.0</span></label>
         <input type="range" id="jsk-ct" min="0.5" max="2" step="0.1" value="1.0">
-      </div>
-      <div class="ctrl">
-        <label title="Heure locale de prise de chaque image, en bas à gauche du MP4 (pas dans l'aperçu ni le PNG ; rejeu : seulement si le SER est horodaté)"><input type="checkbox" id="jsk-stamp" checked> MP4 : date/heure incrustées</label>
-      </div>
+      </fieldset>
+      <fieldset class="rec">
+        <legend>Vidéo MP4</legend>
+        <label title="Heure locale de prise de chaque image, en bas à gauche du MP4 (pas dans l'aperçu ni le PNG ; rejeu : seulement si le SER est horodaté)"><input type="checkbox" id="jsk-stamp" checked> Date/heure incrustées</label>
+      </fieldset>
       <fieldset class="rec">
         <legend>Ciel (plate solving)</legend>
         <div class="actions">
@@ -421,17 +430,9 @@
         <p class="pa-note" id="jsk-sky-res"></p>
       </fieldset>
       <div class="actions">
-        <button class="btn" id="jsk-preview" title="Traitement en direct sans enregistrer : pour régler">▶ Aperçu</button>
-        <button class="btn" id="jsk-live" title="Enregistre le flux traité en MP4 (démarre le live si besoin)">⏺ Enregistrer</button>
-        <button class="btn stop" id="jsk-stop">■ Stop</button>
         <button class="btn" id="jsk-save-png" title="Image traitée affichée">💾 PNG</button>
         <button class="btn" id="jsk-save-fits" title="Image RAW empilée, linéaire (retraitement)">💾 FITS</button>
       </div>
-      <fieldset class="rec">
-        <legend>Rendu d'un SER ou d'une série FITS/DNG → MP4 traité</legend>
-        <div class="pick"><button class="btn" id="jsk-browse">📂 Parcourir…</button><span class="pick-name" id="jsk-picked">aucun fichier choisi</span></div>
-        <button class="btn" id="jsk-replay">⏺ Rendre</button>
-      </fieldset>
       <p id="jsk-status"></p>
     </aside>
   </section>
@@ -444,13 +445,19 @@
     <aside class="controls">
       <div class="ctrl cam-ctrl" id="gx-cam"></div>
       <fieldset class="rec">
-        <legend>Empilement (propre à Galaxy)</legend>
+        <legend>Source : caméra, rejeu ou image</legend>
         <div class="actions">
           <button class="btn" id="gx-start">▶ Caméra</button>
           <button class="btn stop" id="gx-stop">■ Stop</button>
         </div>
         <div class="pick"><button class="btn" id="gxr-browse">📂 Parcourir…</button><span class="pick-name" id="gxr-picked">aucun rejeu choisi</span></div>
         <button class="btn" id="gx-replay" title="Dossier de poses DNG/FITS (ou une pose : tout son dossier) ou vidéo SER, empilés avec les réglages ci-dessous">▶ Rejouer</button>
+        <label style="margin-top:.6rem">Image de la galerie (filtre seul, sans empilement)</label>
+        <div class="pick"><button class="btn" id="gx-browse">📂 Parcourir…</button><span class="pick-name" id="gx-picked">aucune image choisie</span></div>
+        <button class="btn" id="gx-load">Charger</button>
+      </fieldset>
+      <fieldset class="rec">
+        <legend>Empilement</legend>
         <label>Moteur</label>
         <select id="gx-engine">
           <option value="multicam">Multicam DSO (qualité, ~2 s/pose)</option>
@@ -463,59 +470,48 @@
           <option value="affine">Affine</option>
           <option value="none">Aucun (images telles quelles)</option>
         </select>
-        <label>Empilement</label>
+        <label>Étoiles min <span id="gx-stars-v">10</span></label>
+        <input type="range" id="gx-stars" min="3" max="50" step="1" value="10">
+        <label>Seuil de détection <span id="gx-sigma-v">5.0</span> σ <span class="pa-note">(plus bas = plus d'étoiles faibles, et de bruit)</span></label>
+        <input type="range" id="gx-sigma" min="2" max="15" step="0.5" value="5">
+        <label>Combinaison</label>
         <select id="gx-stack">
           <option value="mean">Moyenne</option>
           <option value="kappa_sigma">Kappa-sigma</option>
           <option value="winsorized">Winsorisé</option>
         </select>
-        <label>Étoiles min <span id="gx-stars-v">10</span></label>
-        <input type="range" id="gx-stars" min="3" max="50" step="1" value="10">
-        <label>Seuil de détection <span id="gx-sigma-v">5.0</span> σ</label>
-        <input type="range" id="gx-sigma" min="2" max="15" step="0.5" value="5">
-        <p class="pa-note">Pris en compte au démarrage.</p>
-      </fieldset>
-      <fieldset class="rec stretch" id="gx-stretch" data-legend="Étirement (empilement caméra ou rejeu)"></fieldset>
-      <fieldset class="rec" id="gx-color" data-legend="Couleur et finition (empilement et FITS chargés)"></fieldset>
-      <fieldset class="rec">
-        <legend>Image de la galerie</legend>
-        <div class="pick"><button class="btn" id="gx-browse">📂 Parcourir…</button><span class="pick-name" id="gx-picked">aucune image choisie</span></div>
-        <button class="btn" id="gx-load">Charger</button>
-      </fieldset>
-      <div class="ctrl">
-        <label title="Comme Rpicamera2 : chaque image RAW est fusionnée (versions écrêtées à 0, 1, 2… diaphragmes sous la saturation, moyennées avec ces poids) AVANT l'empilement propre à Galaxy (caméra ou rejeu). Fait ressortir vite les galaxies. Vaut pour les images suivantes.">Fusion HDR par image <span id="gx-lv-v">3</span></label>
+        <label id="gx-kappa-l">Kappa <span id="gx-kappa-v">2.5</span> <span class="pa-note">(rejet des pixels aberrants)</span></label>
+        <input type="range" id="gx-kappa" min="1" max="5" step="0.1" value="2.5">
+        <p class="pa-note">Réglages ci-dessus pris en compte au démarrage.</p>
+        <label style="margin-top:.6rem" title="Comme Rpicamera2 : chaque image RAW est fusionnée (versions écrêtées à 0, 1, 2… diaphragmes sous la saturation, moyennées avec ces poids) AVANT l'empilement propre à Galaxy (caméra ou rejeu). Fait ressortir vite les galaxies. Vaut pour les images suivantes.">Fusion HDR par image <span id="gx-lv-v">3</span></label>
         <input type="range" id="gx-lv" min="1" max="8" step="1" value="3">
         <div id="gx-weights"></div>
-        <p class="pa-note">Appliquée à chaque image avant l'empilement (caméra, ou Live tant que Galaxy le suit).</p>
-      </div>
-      <div class="ctrl">
+      </fieldset>
+      <fieldset class="rec stretch" id="gx-stretch" data-legend="Étirement (aperçu, PNG et FITS)"></fieldset>
+      <fieldset class="rec" id="gx-color" data-legend="Couleur et finition (aperçu, PNG et FITS)"></fieldset>
+      <fieldset class="rec">
+        <legend>Filtre Galaxy (aperçu, PNG et FITS)</legend>
         <label>Type de galaxie (preset)</label>
         <select id="gx-preset">
           <option value="0">Elliptique</option>
           <option value="1" selected>Spirale</option>
           <option value="2">Par la tranche</option>
         </select>
-      </div>
-      <div class="ctrl">
-        <label>Structure (Frangi) <span id="gx-enh-v">2.0</span></label>
+        <label style="margin-top:.4rem">Structure (Frangi) <span id="gx-enh-v">2.0</span></label>
         <input type="range" id="gx-enh" min="0" max="5" step="0.1" value="2.0" data-key="enhancement">
         <label>Détails (USM) <span id="gx-usm-v">1.0</span></label>
         <input type="range" id="gx-usm" min="0" max="5" step="0.1" value="1.0" data-key="usm_strength">
-      </div>
-      <div class="ctrl">
-        <label>Réduction d'étoiles <span id="gx-sr-v">0.65</span></label>
+        <label style="margin-top:.4rem">Réduction d'étoiles <span id="gx-sr-v">0.65</span></label>
         <input type="range" id="gx-sr" min="0" max="1" step="0.05" value="0.65" data-key="star_reduction">
         <label>Taille max étoiles <span id="gx-sk-v">7</span> px</label>
         <input type="range" id="gx-sk" min="3" max="15" step="2" value="7" data-key="star_kernel">
-      </div>
-      <div class="ctrl">
-        <label>Échelle min <span id="gx-smin-v">5</span> px</label>
+        <label style="margin-top:.4rem">Échelle min <span id="gx-smin-v">5</span> px</label>
         <input type="range" id="gx-smin" min="1" max="40" step="1" value="5" data-key="sigma_min">
         <label>Échelle max <span id="gx-smax-v">30</span> px</label>
         <input type="range" id="gx-smax" min="5" max="120" step="1" value="30" data-key="sigma_max">
         <label>Nombre d'échelles <span id="gx-ns-v">4</span></label>
         <input type="range" id="gx-ns" min="2" max="6" step="1" value="4" data-key="n_scales">
-      </div>
+      </fieldset>
       <div class="actions">
         <button class="btn" id="gx-before">◐ Avant (maintenir)</button>
         <button class="btn" id="gx-save-png">💾 PNG</button>
@@ -537,22 +533,24 @@
       <div class="ctrl cl-score">
         <span>Score</span><strong id="cl-score">—</strong>
       </div>
+      <div class="ctrl cam-ctrl" id="cl-cam"></div>
       <fieldset class="rec">
-        <legend>Source</legend>
+        <legend>Source : caméra ou photo</legend>
         <div class="actions">
-          <button class="btn" id="cl-live">▶ Preview caméra</button>
+          <button class="btn" id="cl-live">▶ Caméra</button>
           <button class="btn stop" id="cl-stop">■ Stop</button>
         </div>
         <div class="pick"><button class="btn" id="cl-browse">📂 Parcourir…</button><span class="pick-name" id="cl-picked">aucune photo choisie</span></div>
         <button class="btn" id="cl-load">Analyser</button>
       </fieldset>
       <div class="ctrl" id="cl-circles"></div>
-      <div class="ctrl">
+      <fieldset class="rec">
+        <legend>Détection automatique</legend>
         <label>Sensibilité <span id="cl-sens-v">5</span></label>
         <input type="range" id="cl-sens" min="1" max="10" step="1" value="5">
         <label>Détection toutes les <span id="cl-int-v">4</span> images</label>
         <input type="range" id="cl-int" min="1" max="10" step="1" value="4">
-      </div>
+      </fieldset>
       <fieldset class="rec">
         <legend>Placement manuel</legend>
         <label><input type="checkbox" id="cl-manual"> Toucher l'image place le cercle :</label>
@@ -560,12 +558,6 @@
         <label>Rayon <span id="cl-mr-v">20</span> %</label>
         <input type="range" id="cl-mr" min="1" max="50" step="0.5" value="20">
       </fieldset>
-      <div class="ctrl">
-        <label>Gain <span id="cl-gain-v">1.0</span></label>
-        <input type="range" id="cl-gain" min="1" max="64" step="0.1" value="1.0">
-        <label>Exposition <span id="cl-exp-v">20</span> ms</label>
-        <input type="range" id="cl-exp" min="1" max="1000" step="1" value="20">
-      </div>
       <p id="cl-status"></p>
     </aside>
   </section>
@@ -580,7 +572,7 @@
     <aside class="controls">
       <div class="ctrl pa-steps" id="pa-steps">
         <span data-p="setup">Réglages</span><span data-p="capturing">Poses</span>
-        <span data-p="result">Résultat</span><span data-p="live">Réglage IMU</span>
+        <span data-p="result">Résultat</span><span data-p="adjust">Réglage image</span><span data-p="live">Réglage IMU</span>
       </div>
 
       <!-- SETUP -->
@@ -650,11 +642,33 @@
           <p id="pa-az-hint"></p>
           <p class="pa-note" id="pa-res-note"></p>
         </div>
-        <button class="btn pa-main" id="pa-live">Réglage en direct (IMU)</button>
+        <p class="pa-note" id="pa-geo"></p>
+        <button class="btn pa-main" id="pa-adjust" title="Plate solving en boucle : flèches sur l'image vers la position à atteindre en tournant les vis">Réglage sur l'image</button>
+        <button class="btn" id="pa-goto" hidden title="GoTo du M8S vers la Polaire : les deux vis y déplacent bien le champ">GoTo Polaire</button>
+        <button class="btn" id="pa-live">Réglage en direct (IMU)</button>
         <div class="actions">
           <button class="btn" id="pa-verify">Vérifier</button>
           <button class="btn" id="pa-again">Nouveau cycle</button>
           <button class="btn" id="pa-setup">Réglages</button>
+        </div>
+      </div>
+
+      <!-- RÉGLAGE SUR L'IMAGE -->
+      <div class="pa-panel" data-panel="adjust">
+        <p class="pa-note" id="pa-a-instr"></p>
+        <div class="ctrl pa-total"><span>Erreur restante</span><strong id="pa-a-total">—</strong></div>
+        <div class="ctrl">
+          <div class="pa-row"><span>Altitude</span><strong id="pa-a-alt">—</strong></div>
+          <div class="pa-gauge"><i></i><b id="pa-ga-alt"></b></div>
+          <p id="pa-a-alt-hint"></p>
+          <div class="pa-row"><span>Azimut</span><strong id="pa-a-az">—</strong></div>
+          <div class="pa-gauge"><i></i><b id="pa-ga-az"></b></div>
+          <p id="pa-a-az-hint"></p>
+          <p class="pa-note" id="pa-a-note"></p>
+        </div>
+        <div class="actions">
+          <button class="btn" id="pa-a-verify">Vérifier</button>
+          <button class="btn" id="pa-a-back">Résultat</button>
         </div>
       </div>
 

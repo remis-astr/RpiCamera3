@@ -43,6 +43,7 @@ class SolveResult:
     focal_mm_measured: float = 0.0   # 206.265 × pixel_um / échelle mesurée
     error: str = ""
     elapsed_s: float = 0.0
+    wcs: dict | None = None          # {crval, crpix, cd} : pixels ↔ ciel (TAN)
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -128,9 +129,16 @@ def _parse_ini(path: str, w: int, h: int, nominal_scale: float, pixel_um: float,
         angle = float(kv.get("CROTA2", kv.get("CROTA1", 0.0)))
     except (KeyError, ValueError) as exc:
         return SolveResult(success=False, error=f"Lecture .ini : {exc}", elapsed_s=elapsed)
+    wcs = None
+    try:
+        wcs = {"crval": (ra, dec),
+               "crpix": (float(kv.get("CRPIX1", (w + 1) / 2)), float(kv.get("CRPIX2", (h + 1) / 2))),
+               "cd": tuple(float(kv[k]) for k in ("CD1_1", "CD1_2", "CD2_1", "CD2_2"))}
+    except (KeyError, ValueError):
+        pass   # pas de matrice CD : centre et échelle seuls
     log.info("ASTAP OK RA=%.4f Dec=%.4f %.2f\"/px (%.1fs)", ra, dec, scale, elapsed)
     return SolveResult(success=True, ra_deg=ra, dec_deg=dec, field_angle_deg=angle,
                        pixel_scale_arcsec=scale, field_w_deg=scale * w / 3600.0,
                        field_h_deg=scale * h / 3600.0,
                        focal_mm_measured=206.265 * pixel_um / scale if scale > 0 else 0.0,
-                       elapsed_s=elapsed)
+                       elapsed_s=elapsed, wcs=wcs)
