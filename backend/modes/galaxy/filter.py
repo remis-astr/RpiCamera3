@@ -145,12 +145,9 @@ class GalaxyEnhancer:
         Seuil : σ ≤ 8 px → flou exact (petites échelles, détails à préserver).
         """
         ksize = max(3, int(6.0 * sigma + 1.0) | 1)
-        if sigma <= 8.0:
-            return cv2.GaussianBlur(img, (ksize, ksize), sigma)
-        # Facteur de décimation ~ σ/4, borné par les dimensions
-        f = max(1, int(sigma / 4.0))
+        # Facteur de décimation ~ σ/4, borné par les dimensions (σ ≤ 8 : exact)
         h, w = img.shape[:2]
-        f = min(f, max(1, min(h, w) // 8))   # garder une image downscalée utile
+        f = GalaxyEnhancer._decim(sigma, h, w)
         if f <= 1:
             return cv2.GaussianBlur(img, (ksize, ksize), sigma)
         small = cv2.resize(img, (w // f, h // f), interpolation=cv2.INTER_AREA)
@@ -189,20 +186,57 @@ class GalaxyEnhancer:
     # Etape 2a : Frangi structurel modifié → carte de réponse
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _decim(sigma: float, h: int, w: int) -> int:
+        """Facteur de réduction de _blur pour ce σ (1 = flou exact)."""
+        if sigma <= 8.0:
+            return 1
+        f = max(1, int(sigma / 4.0))
+        return min(f, max(1, min(h, w) // 8))
+
+    def _scaled_blur(self, L_f32: np.ndarray, sigma: float):
+        """Flou à σ calculé à la résolution réduite (comme _blur) SANS
+        ré-agrandir : (image floutée réduite, σ à cette échelle, facteur).
+
+        Les dérivées secondes doivent être prises ICI, pas sur l'image
+        ré-agrandie : l'agrandissement bilinéaire est linéaire par morceaux,
+        sa dérivée seconde est nulle partout sauf sur les plis tous les f px
+        → quadrillage de période f (7 px à σ = 30) dans la réponse Frangi/LoG,
+        puis dans l'image filtrée."""
+        h, w = L_f32.shape[:2]
+        f = self._decim(sigma, h, w)
+        if f <= 1:
+            return self._blur(L_f32, sigma), float(sigma), 1
+        small = cv2.resize(L_f32, (w // f, h // f), interpolation=cv2.INTER_AREA)
+        s_sigma = sigma / f
+        s_ksize = max(3, int(6.0 * s_sigma + 1.0) | 1)
+        return cv2.GaussianBlur(small, (s_ksize, s_ksize), s_sigma), s_sigma, f
+
+    @staticmethod
+    def _upscale(arrs, shape):
+        """Ré-agrandit des cartes lisses (dérivées, réponses) à (h, w)."""
+        h, w = shape[:2]
+        return [a if a.shape[:2] == (h, w) else
+                cv2.resize(a, (w, h), interpolation=cv2.INTER_LINEAR) for a in arrs]
+
     def _hessian_derivatives(self, L_f32: np.ndarray, sigma: float):
         """Dérivées 2ndes scale-normalisées (Lxx, Lyy, Lxy) via blur + Sobel.
 
-        ksize Sobel proportionnel à sigma (3→5→7) : dérivées bien plus
-        précises aux grandes échelles qu'un ksize fixe à 3. Laissé à cv2
-        (Sobel séparable SIMD, déjà rapide) ; le calcul valeurs propres +
-        réponse vessel qui suit est, lui, fusionné en Halide."""
-        blurred = self._blur(L_f32, sigma)
-        s2 = sigma * sigma
-        ksize_d = max(3, min(int(2.0 * sigma + 1.0) | 1, 7))
+        Aux grands σ, calculées sur l'image floutée réduite (voir
+        _scaled_blur) puis agrandies : normalisées par σ², elles valent la
+        même chose à toute échelle (σ²·∂² invariant si σ et les pixels sont
+        réduits ensemble). ksize Sobel proportionnel à σ (3→5→7). Le gain
+        propre au Sobel s'annule dans la réponse vessel (c au percentile).
+        Le calcul valeurs propres + réponse qui suit est fusionné en Halide."""
+        blurred, s_sig, _f = self._scaled_blur(L_f32, sigma)
+        s2 = s_sig * s_sig
+        ksize_d = max(3, min(int(2.0 * s_sig + 1.0) | 1, 7))
         Lxx = cv2.Sobel(blurred, cv2.CV_32F, 2, 0, ksize=ksize_d) * s2
         Lyy = cv2.Sobel(blurred, cv2.CV_32F, 0, 2, ksize=ksize_d) * s2
         Lxy = cv2.Sobel(blurred, cv2.CV_32F, 1, 1, ksize=ksize_d) * s2
-        return Lxx.astype(np.float32), Lyy.astype(np.float32), Lxy.astype(np.float32)
+        Lxx, Lyy, Lxy = self._upscale((Lxx, Lyy, Lxy), L_f32.shape)
+        return (np.ascontiguousarray(Lxx, dtype=np.float32), np.ascontiguousarray(Lyy, dtype=np.float32),
+                np.ascontiguousarray(Lxy, dtype=np.float32))
 
     @staticmethod
     def _robust_c(Lxx, Lyy, Lxy) -> float:
@@ -261,9 +295,11 @@ class GalaxyEnhancer:
 
         Normalisation robuste : percentile 95 (résistant au noyau très brillant).
         """
-        blurred = self._blur(L_f32, sigma)
-        # LoG scale-normalisé : σ² × ∇²G  (invariant d'échelle)
-        lap  = cv2.Laplacian(blurred, cv2.CV_32F, ksize=3) * (sigma ** 2)
+        # LoG scale-normalisé : σ² × ∇²G (invariant d'échelle), pris sur
+        # l'image floutée réduite aux grands σ (voir _scaled_blur)
+        blurred, s_sig, _f = self._scaled_blur(L_f32, sigma)
+        lap = cv2.Laplacian(blurred, cv2.CV_32F, ksize=3) * (s_sig ** 2)
+        lap = self._upscale((lap,), L_f32.shape)[0]
         # Structures brillantes → LoG < 0 → prendre la partie négative
         resp = np.maximum(-lap, 0.0)
         # Normalisation robuste
