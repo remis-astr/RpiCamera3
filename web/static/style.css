@@ -239,7 +239,7 @@ p.pa-note { padding-left: 0; }
 #picker-info { font-size: 0.8rem; color: var(--dim); }
 
 /* Options AllSky */
-#as-opts summary { cursor: pointer; color: var(--accent); font-size: 0.85rem; padding: 0.2rem 0; }
+#as-opts summary, #tl-opts summary { cursor: pointer; color: var(--accent); font-size: 0.85rem; padding: 0.2rem 0; }
 .as-grid { display: flex; flex-direction: column; gap: 0.25rem; margin-top: 0.4rem; }
 .as-grid label, .as-redo label { font-size: 0.8rem; }
 .as-grid input[type=number] { width: 4.5rem; background: #000; color: var(--fg); border: 1px solid #333; border-radius: 0.3rem; padding: 0.25rem; }
@@ -464,3 +464,8 @@ body.night .sky-svg circle { fill: none; stroke: #a03030; }
 
 /* Un libellé masqué (attribut hidden) reste masqué malgré display:block */
 label[hidden] { display: none !important; }
+
+/* Capture, Enregistrement : un groupe par type (ses réglages + son bouton) */
+.rec-group { border-top: 1px solid #333; padding-top: 0.4rem; margin-top: 0.4rem; }
+.rec-group:first-of-type { border-top: none; margin-top: 0; padding-top: 0; }
+.rec-group > strong { display: block; font-size: 0.85rem; margin-bottom: 0.3rem; }

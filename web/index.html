@@ -143,54 +143,64 @@
       </fieldset>
       <fieldset class="rec">
         <legend>Enregistrement</legend>
-        <label>Durée <input type="number" id="rec-duration" value="30" min="1"> s</label>
-        <label>Intervalle <input type="number" id="rec-interval" value="30" min="1"> s</label>
-        <label>MP4 <select id="mp4-width"><option value="1920">1920 px (fluide)</option><option value="0">pleine taille (lent)</option></select></label>
-        <label title="Heure locale de prise de chaque image, en bas à gauche (pas dans le SER)"><input type="checkbox" id="mp4-stamp" checked> MP4 : date/heure incrustées</label>
-        <label>SER <select id="ser-bits"><option value="0">profondeur capteur</option><option value="8">8 bits</option></select></label>
-        <p class="pa-note" id="ser-estimate"></p>
-        <div class="actions">
-          <button class="btn" data-rec="video-ser">Vidéo SER</button>
-          <button class="btn" data-rec="video-mp4" title="Vidéo à regarder ou partager (H.264, lisible partout) ; pour l'empilement, prendre le SER">Vidéo MP4</button>
-          <button class="btn" data-rec="timelapse">Timelapse</button>
-          <button class="btn" data-rec="allsky">AllSky</button>
-          <button class="btn stop" data-rec="stop">■ Stop</button>
+        <div class="rec-group">
+          <strong>Vidéo</strong>
+          <label>Durée vidéo <input type="number" id="rec-duration" value="30" min="1"> s</label>
+          <label>MP4 <select id="mp4-width"><option value="1920">1920 px (fluide)</option><option value="0">pleine taille (lent)</option></select></label>
+          <label title="Heure locale de prise de chaque image, en bas à gauche (pas dans le SER)"><input type="checkbox" id="mp4-stamp" checked> MP4 : date/heure incrustées</label>
+          <label>SER <select id="ser-bits"><option value="0">profondeur capteur</option><option value="8">8 bits</option></select></label>
+          <p class="pa-note" id="ser-estimate"></p>
+          <div class="actions">
+            <button class="btn" data-rec="video-ser">Vidéo SER</button>
+            <button class="btn" data-rec="video-mp4" title="Vidéo à regarder ou partager (H.264, lisible partout) ; pour l'empilement, prendre le SER">Vidéo MP4</button>
+          </div>
         </div>
+        <div class="rec-group">
+          <strong>Timelapse</strong>
+          <label>Intervalle <input type="number" id="tl-interval" value="30" min="1"> s</label>
+          <details id="tl-opts">
+            <summary>Options Timelapse</summary>
+            <div class="as-grid">
+              <label>Images max <input type="number" id="tl-max" value="0" min="0"> <span class="pa-note">(0 = illimité)</span></label>
+              <label>Durée max <input type="number" id="tl-duration" value="0" min="0"> min <span class="pa-note">(0 = jusqu'à Stop)</span></label>
+              <label><input type="checkbox" id="tl-jpeg" checked> JPEG</label>
+              <label><input type="checkbox" id="tl-fits"> FITS RAW</label>
+            </div>
+          </details>
+          <div class="actions"><button class="btn" data-rec="timelapse">Timelapse</button></div>
+        </div>
+        <div class="rec-group">
+          <strong>AllSky</strong>
+          <label>Intervalle <input type="number" id="as-interval" value="30" min="1"> s</label>
+          <details id="as-opts">
+            <summary>Options AllSky</summary>
+            <div class="as-grid">
+              <label>Gain <select id="as-gain-mode"><option value="auto">automatique</option><option value="fixed">fixe (gain courant)</option></select></label>
+              <label>Luminosité visée <input type="number" id="as-target" value="30" min="5" max="80"> %</label>
+              <label>Tolérance <input type="number" id="as-thr" value="5" min="1" max="20"> %</label>
+              <label>Gain max <input type="number" id="as-maxgain" value="64" min="1" max="64" step="0.1" title="Gain effectif ; au-delà du seuil HCG, le capteur passe en gain de conversion haut"></label>
+              <label>Pose <input type="number" id="as-expo" value="0" min="0" step="1"> ms <span class="pa-note">(0 = actuelle)</span></label>
+              <label>Durée max <input type="number" id="as-duration" value="0" min="0"> min <span class="pa-note">(0 = jusqu'à Stop)</span></label>
+              <label>Empiler <input type="number" id="as-stack" value="1" min="1" max="10"> image(s) par vue</label>
+              <label><input type="checkbox" id="as-stretch"> Étirement auto de chaque vue</label>
+              <label><input type="checkbox" id="as-fits"> FITS RAW en plus</label>
+              <label title="Heure locale de prise, en bas à gauche de chaque vue (JPEG et MP4)"><input type="checkbox" id="as-stamp" checked> Date/heure incrustées</label>
+              <label title="Plate solving de la séance (champ large, 2,8 mm) puis constellations, étoiles brillantes et objets tracés sur la vidéo, à l'heure de chaque vue"><input type="checkbox" id="as-sky" checked> Constellations sur la vidéo</label>
+              <label><input type="checkbox" id="as-video" checked> Vidéo MP4 en fin de séquence</label>
+              <label>Cadence vidéo <input type="number" id="as-fps" value="25" min="5" max="60"> i/s</label>
+              <label><input type="checkbox" id="as-cleanup"> Supprimer les JPEG après la vidéo</label>
+            </div>
+            <div class="as-redo">
+              <label>Vidéo d'une séquence passée</label>
+              <select id="as-session"></select>
+              <button class="btn" id="as-assemble">🎞 Assembler</button>
+            </div>
+          </details>
+          <div class="actions"><button class="btn" data-rec="allsky">AllSky</button></div>
+        </div>
+        <div class="actions"><button class="btn stop" data-rec="stop">■ Stop</button></div>
         <p id="rec-status"></p>
       </fieldset>
-      <details class="rec" id="as-opts">
-        <summary>Options AllSky</summary>
-        <div class="as-grid">
-          <label>Gain <select id="as-gain-mode"><option value="auto">automatique</option><option value="fixed">fixe (gain courant)</option></select></label>
-          <label>Luminosité visée <input type="number" id="as-target" value="30" min="5" max="80"> %</label>
-          <label>Tolérance <input type="number" id="as-thr" value="5" min="1" max="20"> %</label>
-          <label>Gain max <input type="number" id="as-maxgain" value="64" min="1" max="64" step="0.1" title="Gain effectif ; au-delà du seuil HCG, le capteur passe en gain de conversion haut"></label>
-          <label>Pose <input type="number" id="as-expo" value="0" min="0" step="1"> ms <span class="pa-note">(0 = actuelle)</span></label>
-          <label>Durée max <input type="number" id="as-duration" value="0" min="0"> min <span class="pa-note">(0 = jusqu'à Stop)</span></label>
-          <label>Empiler <input type="number" id="as-stack" value="1" min="1" max="10"> image(s) par vue</label>
-          <label><input type="checkbox" id="as-stretch"> Étirement auto de chaque vue</label>
-          <label><input type="checkbox" id="as-fits"> FITS RAW en plus</label>
-          <label title="Heure locale de prise, en bas à gauche de chaque vue (JPEG et MP4)"><input type="checkbox" id="as-stamp" checked> Date/heure incrustées</label>
-          <label title="Plate solving de la séance (champ large, 2,8 mm) puis constellations, étoiles brillantes et objets tracés sur la vidéo, à l'heure de chaque vue"><input type="checkbox" id="as-sky" checked> Constellations sur la vidéo</label>
-          <label><input type="checkbox" id="as-video" checked> Vidéo MP4 en fin de séquence</label>
-          <label>Cadence vidéo <input type="number" id="as-fps" value="25" min="5" max="60"> i/s</label>
-          <label><input type="checkbox" id="as-cleanup"> Supprimer les JPEG après la vidéo</label>
-        </div>
-        <div class="as-redo">
-          <label>Vidéo d'une séquence passée</label>
-          <select id="as-session"></select>
-          <button class="btn" id="as-assemble">🎞 Assembler</button>
-        </div>
-      </details>
-      <details class="rec" id="tl-opts">
-        <summary>Options Timelapse</summary>
-        <div class="as-grid">
-          <label>Images max <input type="number" id="tl-max" value="0" min="0"> <span class="pa-note">(0 = illimité)</span></label>
-          <label>Durée max <input type="number" id="tl-duration" value="0" min="0"> min <span class="pa-note">(0 = jusqu'à Stop)</span></label>
-          <label><input type="checkbox" id="tl-jpeg" checked> JPEG</label>
-          <label><input type="checkbox" id="tl-fits"> FITS RAW</label>
-        </div>
-      </details>
     </aside>
   </section>
 

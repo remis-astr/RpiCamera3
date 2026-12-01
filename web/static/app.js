@@ -473,7 +473,6 @@ document.querySelectorAll("[data-rec]").forEach((b) => {
 });
 async function startRecording(kind) {
   const duration = parseFloat($("rec-duration").value) || 30;
-  const interval = parseFloat($("rec-interval").value) || 30;
   let res;
   if (kind === "stop") res = await api("/api/record/stop", { method: "POST" });
   else {
@@ -482,12 +481,12 @@ async function startRecording(kind) {
     else if (kind === "video-mp4") { path = "/api/record/video"; body = { format: "mp4", duration_s: duration, video_width: parseInt($("mp4-width").value) || 0, timestamp: $("mp4-stamp").checked }; }
     else if (kind === "timelapse") {
       path = "/api/record/timelapse";
-      body = { interval_s: interval, max_frames: Math.max(0, parseInt($("tl-max").value) || 0),
+      body = { interval_s: parseFloat($("tl-interval").value) || 30, max_frames: Math.max(0, parseInt($("tl-max").value) || 0),
                duration_s: (parseFloat($("tl-duration").value) || 0) * 60,
                save_jpeg: $("tl-jpeg").checked, save_fits: $("tl-fits").checked };
       if (!body.save_jpeg && !body.save_fits) { $("rec-status").textContent = "⚠ Cocher JPEG et/ou FITS"; return; }
     }
-    else if (kind === "allsky") { path = "/api/record/allsky"; body = allskyParams(interval); }
+    else if (kind === "allsky") { path = "/api/record/allsky"; body = allskyParams(parseFloat($("as-interval").value) || 30); }
     res = await api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   }
   $("rec-status").textContent = res.error ? "⚠ " + res.error : res.ser ? serText(res.ser) : JSON.stringify(res);
