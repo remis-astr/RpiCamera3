@@ -82,6 +82,8 @@ class AdvancedAligner:
         # Dernière translation acceptée (dy, dx) : a priori pour le vote de
         # Hough et base du contrôle de saut (voir align()).
         self._prior: tuple[float, float] | None = None
+        # Saut rejeté en attente de confirmation (dy, dx) : voir align()
+        self._jump: tuple[float, float] | None = None
     
     def set_reference(self, image):
         """
@@ -93,6 +95,7 @@ class AdvancedAligner:
         self.reference_image = image.copy()
         self.is_color = len(image.shape) == 3
         self._prior = (0.0, 0.0)
+        self._jump = None
 
         h, w = image.shape[:2]
         frac = getattr(self.config, 'canvas_margin_frac', 0.0)
@@ -194,11 +197,26 @@ class AdvancedAligner:
         # la dérive totale depuis la référence : sans guidage le champ dérive
         # de quelques px par pose, et un plafond absolu rejetait tout passé
         # ~15 poses (mesuré sur M81 : 14/30 acceptées, 30/30 avec ce contrôle).
+        #
+        # Recalage : un saut CONFIRMÉ par la pose suivante (même position à
+        # max_drift près) est un vrai déplacement du champ (nouvelle séquence,
+        # monture recadrée) : accepté, il devient la nouvelle base. Sinon,
+        # après un saut, toutes les poses restaient à ~le saut de la dernière
+        # acceptée et étaient rejetées jusqu'au bout (M51 : 6 empilées sur 35,
+        # champ décalé de 225 px à la 7e pose). Pas de risque de se recaler
+        # sur un faux pic : quand la vraie dérive a des votes près de la
+        # dernière position, le vote de Hough les choisit (_hough_peak).
+        dy, dx = float(params.get('dy', 0)), float(params.get('dx', 0))
         pdy, pdx = self._prior or (0.0, 0.0)
-        jump = np.sqrt((params.get('dx', 0) - pdx)**2 + (params.get('dy', 0) - pdy)**2)
+        jump = np.hypot(dx - pdx, dy - pdy)
         if jump > self.config.quality.max_drift:
-            print(f"  [REJECT] Saut de dérive trop grand: {jump:.1f}px")
-            return image, params, False
+            cand = self._jump
+            if cand is None or np.hypot(dx - cand[1], dy - cand[0]) > self.config.quality.max_drift:
+                self._jump = (dy, dx)
+                print(f"  [REJECT] Saut de dérive trop grand: {jump:.1f}px (en attente de confirmation)")
+                return image, params, False
+            print(f"  [RECALAGE] Saut de {jump:.1f}px confirmé par deux poses : nouvelle position acceptée")
+        self._jump = None
 
         # Vérifier rotation (sauf pour mode TRANSLATION)
         if self.config.alignment_mode != AlignmentMode.TRANSLATION:

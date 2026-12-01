@@ -342,7 +342,7 @@
         <input type="range" id="ls-kappa" min="1" max="5" step="0.1" value="2.5">
       </div>
       <fieldset class="rec stretch" id="ls-stretch" data-legend="Étirement (affichage + PNG)"></fieldset>
-      <fieldset class="rec" id="ls-color" data-legend="Couleur (aperçu + PNG, FITS brut)"></fieldset>
+      <fieldset class="rec" id="ls-color" data-legend="Couleur et finition (aperçu + PNG, FITS brut)"></fieldset>
       <div class="actions">
         <button class="btn" id="ls-live">▶ Live</button>
         <button class="btn stop" id="ls-stop">■ Stop</button>
@@ -444,11 +444,13 @@
     <aside class="controls">
       <div class="ctrl cam-ctrl" id="gx-cam"></div>
       <fieldset class="rec">
-        <legend>Empilement caméra (propre à Galaxy)</legend>
+        <legend>Empilement (propre à Galaxy)</legend>
         <div class="actions">
-          <button class="btn" id="gx-start">▶ Démarrer</button>
+          <button class="btn" id="gx-start">▶ Caméra</button>
           <button class="btn stop" id="gx-stop">■ Stop</button>
         </div>
+        <div class="pick"><button class="btn" id="gxr-browse">📂 Parcourir…</button><span class="pick-name" id="gxr-picked">aucun rejeu choisi</span></div>
+        <button class="btn" id="gx-replay" title="Dossier de poses DNG/FITS (ou une pose : tout son dossier) ou vidéo SER, empilés avec les réglages ci-dessous">▶ Rejouer</button>
         <label>Moteur</label>
         <select id="gx-engine">
           <option value="multicam">Multicam DSO (qualité, ~2 s/pose)</option>
@@ -473,19 +475,15 @@
         <input type="range" id="gx-sigma" min="2" max="15" step="0.5" value="5">
         <p class="pa-note">Pris en compte au démarrage.</p>
       </fieldset>
-      <fieldset class="rec stretch" id="gx-stretch" data-legend="Étirement (empilement caméra)"></fieldset>
-      <fieldset class="rec" id="gx-color" data-legend="Couleur (empilement caméra et FITS chargés)"></fieldset>
+      <fieldset class="rec stretch" id="gx-stretch" data-legend="Étirement (empilement caméra ou rejeu)"></fieldset>
+      <fieldset class="rec" id="gx-color" data-legend="Couleur et finition (empilement et FITS chargés)"></fieldset>
       <fieldset class="rec">
-        <legend>Autres sources</legend>
-        <div class="actions">
-          <button class="btn" id="gx-live">Suivre l'onglet Live</button>
-          <button class="btn" id="gx-unfollow">Ne plus suivre</button>
-        </div>
+        <legend>Image de la galerie</legend>
         <div class="pick"><button class="btn" id="gx-browse">📂 Parcourir…</button><span class="pick-name" id="gx-picked">aucune image choisie</span></div>
         <button class="btn" id="gx-load">Charger</button>
       </fieldset>
       <div class="ctrl">
-        <label title="Comme Rpicamera2 : chaque image RAW est fusionnée (versions écrêtées à 0, 1, 2… diaphragmes sous la saturation, moyennées avec ces poids) AVANT l'empilement du Live Stack. Fait ressortir vite les galaxies. Vaut pour les images suivantes ; en suivi de l'onglet Live, celui-ci affiche l'empilement fusionné.">Fusion HDR par image <span id="gx-lv-v">3</span></label>
+        <label title="Comme Rpicamera2 : chaque image RAW est fusionnée (versions écrêtées à 0, 1, 2… diaphragmes sous la saturation, moyennées avec ces poids) AVANT l'empilement propre à Galaxy (caméra ou rejeu). Fait ressortir vite les galaxies. Vaut pour les images suivantes.">Fusion HDR par image <span id="gx-lv-v">3</span></label>
         <input type="range" id="gx-lv" min="1" max="8" step="1" value="3">
         <div id="gx-weights"></div>
         <p class="pa-note">Appliquée à chaque image avant l'empilement (caméra, ou Live tant que Galaxy le suit).</p>

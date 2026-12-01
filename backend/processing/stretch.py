@@ -158,10 +158,11 @@ def auto_params(rgb: np.ndarray, target: float) -> dict:
     return {"c0": c0, "white": white, "beta": _beta_for(bg / white, t)}
 
 
-def _auto_f32(rgb: np.ndarray, p: StretchParams) -> np.ndarray:
+def _auto_f32(rgb: np.ndarray, p: StretchParams, ref: np.ndarray | None = None) -> np.ndarray:
     """Passes pleine image en OpenCV (les réductions numpy sur l'axe des
-    canaux coûtent ~100 ms chacune en 1080p)."""
-    a = auto_params(rgb, p.auto_target)
+    canaux coûtent ~100 ms chacune en 1080p). `ref` : image d'où tirer les
+    statistiques (voir stretch_f32)."""
+    a = auto_params(rgb if ref is None else ref, p.auto_target)
     beta, inv_w = a["beta"], 1.0 / a["white"]
     M = np.zeros((3, 4), np.float32)
     M[[0, 1, 2], [0, 1, 2]] = inv_w
@@ -189,12 +190,18 @@ def _auto_f32(rgb: np.ndarray, p: StretchParams) -> np.ndarray:
 
 
 # ── Application ──────────────────────────────────────────────────────────
-def stretch_f32(rgb: np.ndarray, p: StretchParams | None = None) -> np.ndarray:
-    """Image linéaire (échelle quelconque) → float32 [0, 1] étiré, même forme."""
+def stretch_f32(rgb: np.ndarray, p: StretchParams | None = None,
+                ref: np.ndarray | None = None) -> np.ndarray:
+    """Image linéaire (échelle quelconque) → float32 [0, 1] étiré, même forme.
+    `ref` (même échelle) : image d'où tirer noir/blanc/β — l'image AVANT
+    débruitage, sinon le noir mesuré sur un fond lissé remonte et
+    l'étirement ré-amplifie le grain restant (comme auto_stretch.js, qui
+    mesure avant render_fx)."""
     p = p or StretchParams()
     if p.method == "auto" and rgb.ndim == 3 and rgb.shape[2] == 3:
-        return _auto_f32(rgb, p)
-    sample = rgb[::4, ::4] if rgb.ndim >= 2 and min(rgb.shape[:2]) >= 64 else rgb
+        return _auto_f32(rgb, p, ref)
+    src = rgb if ref is None else ref
+    sample = src[::4, ::4] if src.ndim >= 2 and min(src.shape[:2]) >= 64 else src
     lo, hi = np.percentile(sample, (p.black_pct, p.white_pct))
     span = max(float(hi - lo), 1e-6)
     lut = curve(p, LUT_SIZE_F)

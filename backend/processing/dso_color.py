@@ -33,6 +33,8 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from backend.processing.dso_fx import denoise_rgb, detail_rgb
+
 GRID_W = 32          # blocs sur la largeur de la grille du gradient
 EVAL_DIV = 8         # modèle évalué à 1/8 de la résolution puis agrandi
 WB_SMOOTH = 0.5      # poids du nouvel aperçu dans le lissage des gains auto
@@ -47,6 +49,8 @@ class DsoColorParams:
     scnr: bool = True            # retrait du vert (SCNR neutre moyen lissé)
     gradient: bool = False       # retrait du gradient de fond
     gradient_degree: int = 2     # 1 = plan, 2 = quadratique, 3 = cubique
+    denoise: float = 0.0         # débruitage du fond, 0-1 (dso_fx, linéaire)
+    detail: float = 0.0          # finesse des détails, 0-1 (dso_fx, après étirement)
 
 
 def _robust(x: np.ndarray) -> tuple[float, float]:
@@ -175,6 +179,8 @@ class DsoColor:
             if kw.get("wb_auto") is None:
                 p.wb_auto = False   # gain touché à la main → manuel
         p.gradient_degree = int(min(3, max(1, p.gradient_degree)))
+        p.denoise = float(min(1.0, max(0.0, p.denoise)))
+        p.detail = float(min(1.0, max(0.0, p.detail)))
         p.wb_r = float(min(4.0, max(0.25, p.wb_r)))
         p.wb_b = float(min(4.0, max(0.25, p.wb_b)))
 
@@ -233,10 +239,22 @@ class DsoColor:
         chaque rendu) : sert à savoir s'il faut refaire une image."""
         p = self.params
         gains = () if p.wb_auto else (p.wb_r, p.wb_b)
-        return (p.neutral_bg, p.wb_auto, p.scnr, p.gradient, p.gradient_degree) + gains
+        return (p.neutral_bg, p.wb_auto, p.scnr, p.gradient, p.gradient_degree, p.denoise, p.detail) + gains
+
+    def render(self, rgb: np.ndarray, stretch) -> np.ndarray:
+        """Chaîne complète d'affichage, stack linéaire → RGB float [0, 1] :
+        couleur linéaire, débruitage du fond, étirement (statistiques prises
+        AVANT le débruitage), finesse des détails, retrait du vert."""
+        from backend.processing.stretch import stretch_f32
+        lin = self.linear(rgb)
+        den = denoise_rgb(lin, self.params.denoise) if self.params.denoise > 0 else lin
+        return self.finish(stretch_f32(den, stretch, ref=lin))
 
     def finish(self, img: np.ndarray) -> np.ndarray:
-        """Après étirement (uint8 ou float [0, 1]) : retrait du vert."""
+        """Après étirement (uint8 ou float [0, 1]) : finesse des détails
+        (float seulement), puis retrait du vert."""
+        if self.params.detail > 0 and img.dtype != np.uint8:
+            img = detail_rgb(img, self.params.detail)
         return remove_green(img) if self.params.scnr else img
 
     def as_dict(self) -> dict:

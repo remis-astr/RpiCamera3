@@ -23,7 +23,7 @@ from backend.capture.ser import SerReader
 from backend.modes.live_stack.config import AlignmentMode, LiveStackConfig
 from backend.modes.live_stack.engine import LiveStackEngine
 from backend.processing.dso_color import DsoColor
-from backend.processing.stretch import StretchParams, stretch_f32, to_u8
+from backend.processing.stretch import StretchParams, to_u8
 
 log = logging.getLogger(__name__)
 
@@ -85,13 +85,20 @@ def _replay_bayer_info(path: Path) -> tuple[str, float, int]:
     files = pose_files(path)
     if not files:
         return "RGGB", 0.0, 0
-    first = files[0]
-    if first.suffix.lower() == ".dng":
-        # read_pose() livre déjà du 16 bits justifié MSB : pas de décalage
-        pattern, shift, black = dng_info(first)
-        return pattern, black * (1 << shift), 0
+    # Première pose LISIBLE (une pose défectueuse en tête ne bloque pas le rejeu)
     from astropy.io import fits as _fits
-    hdr = _fits.getheader(first)
+    for first in files[:20]:
+        try:
+            if first.suffix.lower() == ".dng":
+                # read_pose() livre déjà du 16 bits justifié MSB : pas de décalage
+                pattern, shift, black = dng_info(first)
+                return pattern, black * (1 << shift), 0
+            hdr = _fits.getheader(first)
+            break
+        except Exception as exc:
+            log.warning("Rejeu : en-tête illisible %s (%s)", first.name, exc)
+    else:
+        return "RGGB", 0.0, 0
     shift = max(0, 16 - int(hdr.get("BITDEPTH", 16)))
     return (str(hdr.get("BAYERPAT", "RGGB")).strip() or "RGGB",
             float(hdr.get("BLKLEVEL", 0)) * (1 << shift), shift)
@@ -118,7 +125,7 @@ class LiveStackController:
         # et PNG du Live Stack seulement — last_rgb et le FITS restent bruts,
         # le mode Galaxy (qui relit last_rgb et ls.stretch) n'en hérite pas.
         self.color = DsoColor()
-        self.progress = {"seen": 0, "stacked": 0, "rejected": 0, "total": 0}
+        self.progress = {"seen": 0, "stacked": 0, "rejected": 0, "total": 0, "unreadable": 0}
         # Fusion HDR par image RAW avant empilement, posée par le mode Galaxy
         # quand il suit le Live (comme Rpicamera2) : (niveaux, poids) ou None.
         self.frame_fusion: tuple[int, tuple[int, ...]] | None = None
@@ -201,6 +208,9 @@ class LiveStackController:
         if bl_scale is not None:
             self.bl_scale = bl_scale
         src = Path(path)
+        if src.is_file() and src.suffix.lower() in POSE_EXTS:
+            src = src.parent   # une pose choisie : tout son dossier est rejoué
+            path = str(src)
         if src.is_dir() and any(f.suffix.lower() == ".dng" for f in pose_files(src)):
             self.bl_scale = 16.0   # DNG ramené en 16 bits justifié MSB (read_pose)
             bl_scale = 16.0
@@ -235,7 +245,15 @@ class LiveStackController:
                 for f in files:
                     if stop.is_set():
                         break
-                    data = read_pose(f)
+                    try:
+                        data = read_pose(f)
+                    except Exception as exc:
+                        # Pose illisible (copie tronquée, secteur défectueux
+                        # de la clé, fichier non RAW) : sautée, pas fatale
+                        log.warning("Rejeu : pose illisible sautée %s (%s)", f.name, exc)
+                        self.progress["unreadable"] = self.progress.get("unreadable", 0) + 1
+                        self.progress["seen"] += 1
+                        continue
                     if data.ndim == 2:   # mono/Bayer → traité comme RAW
                         state = self.engine.add_frame(self._fuse(data.astype(np.uint16)))
                     else:
@@ -271,7 +289,7 @@ class LiveStackController:
         """Stack linéaire → RGB float [0, 1] affiché : couleur linéaire
         (gradient, fond neutre, balance), étirement, puis retrait du vert.
         Float : Galaxy filtre ce rendu sans quantification 8 bits."""
-        return self.color.finish(stretch_f32(self.color.linear(rgb), self.stretch))
+        return self.color.render(rgb, self.stretch)
 
     def _display_u8(self, rgb: np.ndarray) -> np.ndarray:
         return to_u8(self._display_f32(rgb))
@@ -346,4 +364,4 @@ class LiveStackController:
         self.color.reset()
         self.last_jpeg = None
         self.last_rgb = None
-        self.progress = {"seen": 0, "stacked": 0, "rejected": 0, "total": 0}
+        self.progress = {"seen": 0, "stacked": 0, "rejected": 0, "total": 0, "unreadable": 0}

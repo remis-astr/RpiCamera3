@@ -111,6 +111,8 @@ class ColorBody(BaseModel):
     scnr: bool | None = None
     gradient: bool | None = None
     gradient_degree: int | None = Field(None, ge=1, le=3)
+    denoise: float | None = Field(None, ge=0.0, le=1.0)   # débruitage du fond (0 = coupé)
+    detail: float | None = Field(None, ge=0.0, le=1.0)    # finesse des détails (0 = coupé)
 
 
 @router.post("/color")

@@ -959,9 +959,14 @@ function colorPanel(px, mode, onChange) {
     <label>Gain bleu <span id="${px}-c-wbb-v">1.00</span></label>
     <input type="range" id="${px}-c-wbb" min="0.25" max="4" step="0.01" value="1">
     <label><input type="checkbox" id="${px}-c-scnr" checked> Retrait du vert (SCNR) <span class="pa-note">(atténue aussi l'OIII vert-bleu)</span></label>
+    <label title="Nettoie le grain du fond de ciel (ondelettes, esprit VeraLux Silentium) et s'arrête sur le signal : l'objet n'est pas lissé. 100 % = seuil à 3 σ du bruit de chaque échelle">Débruitage du fond <span id="${px}-c-dn-v">0</span> % <span class="pa-note">(0 = coupé, 60 conseillé)</span></label>
+    <input type="range" id="${px}-c-dn" min="0" max="100" step="5" value="0">
+    <label title="Renforce les détails fins et moyens là où le signal domine le bruit, étoiles protégées (esprit VeraLux Revela). 100 % = texture × 2,5, structure × 2">Finesse des détails <span id="${px}-c-dt-v">0</span> % <span class="pa-note">(0 = coupé, 50 conseillé)</span></label>
+    <input type="range" id="${px}-c-dt" min="0" max="100" step="5" value="0">
     <div class="pa-note" id="${px}-c-info"></div>`;
   const checks = [["grad", "gradient"], ["neutral", "neutral_bg"], ["wbauto", "wb_auto"], ["scnr", "scnr"]];
   const gains = [["wbr", "wb_r"], ["wbb", "wb_b"]];
+  const pcts = [["dn", "denoise"], ["dt", "detail"]];   // 0–100 % ↔ 0–1
   function show(c) {
     if (!c) return;
     for (const [n, k] of checks) if (document.activeElement !== q(n)) q(n).checked = c[k];
@@ -970,6 +975,10 @@ function colorPanel(px, mode, onChange) {
     for (const [n, k] of gains) {
       if (document.activeElement === q(n)) continue;
       q(n).value = c[k]; $(`${px}-c-${n}-v`).textContent = Number(c[k]).toFixed(2);
+    }
+    for (const [n, k] of pcts) {
+      if (document.activeElement === q(n) || c[k] === undefined) continue;
+      q(n).value = Math.round(c[k] * 100); $(`${px}-c-${n}-v`).textContent = Math.round(c[k] * 100);
     }
     const i = c.info || {}, g = i.gradient;
     q("info").textContent =
@@ -990,6 +999,10 @@ function colorPanel(px, mode, onChange) {
     q(n).addEventListener("input", () => $(`${px}-c-${n}-v`).textContent = Number(q(n).value).toFixed(2));
     q(n).addEventListener("change", () => post({ [k]: parseFloat(q(n).value) }));   // → balance manuelle
   }
+  for (const [n, k] of pcts) {
+    q(n).addEventListener("input", () => $(`${px}-c-${n}-v`).textContent = q(n).value);
+    q(n).addEventListener("change", () => post({ [k]: parseInt(q(n).value) / 100 }));
+  }
   return { sync: show };
 }
 const lsColor = colorPanel("ls", "live", () => $("livestk-stack").src = "/api/live/stack.jpg?t=" + Date.now());
@@ -1004,8 +1017,8 @@ async function liveRefresh() {
     const rep = s.report;
     $("ls-status").textContent = `${s.mode || "arrêté"} — ${p.seen || 0}` +
       (p.total ? "/" + p.total : "") + ` vues, ${p.stacked || 0} empilées, ${p.rejected || 0} rejetées` +
-      (s.engine === "multicam" && rep ? ` · ${rep.stars ?? "?"} étoiles, HFR ${rep.hfr != null ? rep.hfr.toFixed(1) : "?"} px, ${rep.hotPixels ?? 0} pixels chauds` : "") +
-      (s.frame_fusion ? ` · fusion HDR Galaxy active (${s.frame_fusion.levels} niveaux, par image)` : "");
+      (p.unreadable ? ` · ⚠ ${p.unreadable} poses illisibles sautées (fichier abîmé ou support défaillant)` : "") +
+      (s.engine === "multicam" && rep ? ` · ${rep.stars ?? "?"} étoiles, HFR ${rep.hfr != null ? rep.hfr.toFixed(1) : "?"} px, ${rep.hotPixels ?? 0} pixels chauds` : "");
     if (p.stacked > 0) $("livestk-stack").src = "/api/live/stack.jpg?t=" + Date.now();
   } catch (e) {}
 }
@@ -1180,7 +1193,7 @@ $("gx-preset").addEventListener("change", async () => {
   const r = await galaxyPost("preset", { preset: parseInt($("gx-preset").value) });
   gxShowParams(r.params);
 });
-// Fusion HDR par image avant l'empilement du Live (comme Rpicamera2)
+// Fusion HDR par image avant l'empilement propre à Galaxy (comme Rpicamera2)
 const gxWeights = [100, 100, 100, 100, 100, 100, 100, 100];
 const gxSendFusion = () => galaxyPost("config", { fusion_levels: parseInt($("gx-lv").value),
   fusion_weights: gxWeights.slice(0, parseInt($("gx-lv").value)) });
@@ -1192,21 +1205,28 @@ function gxShowFusion() {
 $("gx-lv").addEventListener("input", gxShowFusion);
 $("gx-lv").addEventListener("change", gxSendFusion);
 gxShowFusion();
-$("gx-live").addEventListener("click", () => galaxyPost("source/live"));
-$("gx-unfollow").addEventListener("click", () => galaxyPost("stop"));
 $("gx-stars").addEventListener("input", (e) => $("gx-stars-v").textContent = e.target.value);
 $("gx-sigma").addEventListener("input", (e) => $("gx-sigma-v").textContent = Number(e.target.value).toFixed(1));
 // Empilement caméra propre à Galaxy. Erreur gardée à l'écran : le
 // rafraîchissement du statut (1 s) l'effacerait aussitôt.
 let gxStartError = "";
-$("gx-start").addEventListener("click", async () => {
+function gxStackParams() {
   localStorage.setItem("galaxy.engine", $("gx-engine").value);
-  const r = await galaxyPost("camera/start", {
-    engine: $("gx-engine").value, alignment_mode: $("gx-align").value, stacking_method: $("gx-stack").value,
-    min_stars: parseInt($("gx-stars").value), star_sigma: parseFloat($("gx-sigma").value),
-  });
+  return { engine: $("gx-engine").value, alignment_mode: $("gx-align").value, stacking_method: $("gx-stack").value,
+           min_stars: parseInt($("gx-stars").value), star_sigma: parseFloat($("gx-sigma").value) };
+}
+async function gxStartStack(path, extra) {
+  const r = await galaxyPost(path, { ...gxStackParams(), ...extra });
   gxStartError = r.error || (r.detail ? "réglage refusé" : "");
   if (!gxStartError) { $("gx-image").removeAttribute("src"); gxLastPasses = -1; }
+}
+$("gx-start").addEventListener("click", () => gxStartStack("camera/start"));
+// Rejeu : dossier de poses DNG/FITS (ou une pose : tout son dossier) ou SER
+const gxrPick = wireBrowse("gxr", { title: "Vidéo SER ou dossier de poses FITS/DNG (Galaxy)",
+                                    exts: [".ser", ".fits", ".fit", ".dng"], dirs: true });
+$("gx-replay").addEventListener("click", () => {
+  if (!gxrPick.ref) { gxStartError = "choisir une vidéo SER ou un dossier de poses (Parcourir…)"; return; }
+  gxStartStack("replay", { rel: gxrPick.ref, bl_scale: 1.0 });
 });
 $("gx-stop").addEventListener("click", () => { gxStartError = ""; galaxyPost("camera/stop"); });
 $("gx-engine").value = localStorage.getItem("galaxy.engine") || "multicam";
@@ -1244,16 +1264,18 @@ async function galaxyRefresh() {
   if (!$("view-galaxy").classList.contains("active")) return;
   try {
     const s = await api("/api/galaxy/status");
-    let txt = s.source ? `${s.source === "live" ? "● " : ""}${s.source_name}` : "aucune source suivie";
+    let txt = s.source ? `${s.source === "replay" ? "Rejeu " : ""}${s.source_name}` : "aucune source";
     if (s.size) txt += ` ${s.size[0]}×${s.size[1]}`;
     gxStretch.sync(s.stretch);
     gxColor.sync(s.color);
     const run = s.stack.mode, p = s.stack.progress;
-    $("gx-start").disabled = !!run;
+    $("gx-start").disabled = $("gx-replay").disabled = !!run;
     $("gx-stop").disabled = !run;
-    if (s.source === "camera") {
-      txt += ` · ${run === "live" ? "empilement en cours" : run ? "arrêt en cours" : "arrêté"}` +
-             ` — ${p.seen} vues, ${p.stacked} empilées, ${p.rejected} rejetées`;
+    if (s.source === "camera" || s.source === "replay") {
+      const on = run === "live" || run === "replay";
+      txt += ` · ${on ? (run === "replay" ? "rejeu en cours" : "empilement en cours") : run ? "arrêt en cours" : "arrêté"}` +
+             ` — ${p.seen}${p.total ? "/" + p.total : ""} vues, ${p.stacked} empilées, ${p.rejected} rejetées` +
+             (p.unreadable ? ` · ⚠ ${p.unreadable} poses illisibles sautées` : "");
       const rep = s.stack.report;
       if (s.stack.engine === "multicam" && rep)
         txt += ` · ${rep.stars ?? "?"} étoiles, HFR ${rep.hfr != null ? rep.hfr.toFixed(1) : "?"} px, ${rep.hotPixels ?? 0} pixels chauds`;
@@ -1261,9 +1283,7 @@ async function galaxyRefresh() {
         txt += " ⚠ images rejetées : alignement impossible (trop peu d'étoiles ?). Allonger la pose, baisser les étoiles min ou le seuil, puis redémarrer";
     }
     if (gxStartError) txt += " · ⚠ " + gxStartError;
-    if (s.live_stacked !== null && s.live_stacked >= 0) txt += ` · ${s.live_stacked} empilées`;
     txt += s.busy || s.pending ? " · traitement…" : (s.passes ? ` · filtré en ${s.elapsed_ms} ms` : "");
-    if (s.source === "live" && s.live_stacked < 0) txt += " · en attente du Live Stack";
     if (s.error) txt += " · ⚠ " + s.error;
     $("gx-status").textContent = txt;
     if (s.passes !== gxLastPasses && !gxBefore) { gxLastPasses = s.passes; if (s.passes > 0) gxShow(); }

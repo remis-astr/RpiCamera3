@@ -25,8 +25,7 @@ def _controller(request: Request) -> GalaxyController:
     ctrl = getattr(request.app.state, "galaxy", None)
     if ctrl is None:
         app = request.app
-        ctrl = GalaxyController(app.state.storage,
-                                livestack_getter=lambda: getattr(app.state, "livestack", None))
+        ctrl = GalaxyController(app.state.storage)
         app.state.galaxy = ctrl
     return ctrl
 
@@ -106,13 +105,44 @@ async def camera_start(body: CameraBody, request: Request) -> JSONResponse:
     return JSONResponse({"started": "camera"})
 
 
+class ReplayBody(CameraBody):
+    rel: str
+    bl_scale: float = 1.0
+
+
+@router.post("/replay")
+async def replay(body: ReplayBody, request: Request) -> JSONResponse:
+    """Rejeu dans l'empilement propre à Galaxy : dossier de poses DNG/FITS
+    (ou une pose de ce dossier) ou vidéo SER — sans caméra ni Live Stack."""
+    app = request.app
+    ctrl = _controller(request)
+    if ctrl.mode:
+        return JSONResponse({"error": "empilement Galaxy déjà actif"}, status_code=409)
+    path = resolve_ref(app, body.rel)
+    if path is None:
+        return JSONResponse({"error": "fichier/dossier introuvable"}, status_code=404)
+    release_others(app, "galaxy")
+    cfg = LiveStackConfig(alignment_mode=body.alignment_mode, stacking_method=body.stacking_method,
+                          stacking_kappa=body.stacking_kappa)
+    cfg.quality.min_stars = body.min_stars
+    cfg.quality.star_detection_sigma = body.star_sigma
+    try:
+        await asyncio.to_thread(ctrl.start_replay, path, cfg, body.engine, body.bl_scale)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=500)
+    return JSONResponse({"started": "replay", "source": path.name})
+
+
 @router.post("/camera/stop")
 async def camera_stop(request: Request) -> JSONResponse:
+    """Arrête l'empilement propre, caméra ou rejeu."""
     ctrl = _controller(request)
-    if ctrl.mode is None and ctrl.source != "camera":
+    if ctrl.mode is None and ctrl.source not in ("camera", "replay"):
         return JSONResponse({"stopped": False})
     # stop() attend la fin de la pose (jusqu'à 10 s) : hors boucle asyncio
     await asyncio.to_thread(ctrl.stop_camera)
+    if ctrl.source != "camera":
+        return JSONResponse({"stopped": True})
     await asyncio.to_thread(request.app.state.camera.set_raw_only, "galaxy", False)
     if _camera_user(request) is None and request.app.state.raw_clients == 0:
         resume_preview(request.app)
@@ -131,14 +161,6 @@ async def color(body: ColorBody, request: Request) -> JSONResponse:
     return JSONResponse({"color": _controller(request).set_color(**body.model_dump())})
 
 
-@router.post("/source/live")
-async def source_live(request: Request) -> JSONResponse:
-    if _controller(request).mode:
-        return JSONResponse({"error": "empilement Galaxy en cours : l'arrêter d'abord"}, status_code=409)
-    _controller(request).use_live()
-    return JSONResponse({"source": "live"})
-
-
 @router.post("/source/file")
 async def source_file(body: FileBody, request: Request) -> JSONResponse:
     if _controller(request).mode:
@@ -151,12 +173,6 @@ async def source_file(body: FileBody, request: Request) -> JSONResponse:
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     return JSONResponse({"source": "file", "file": path.name})
-
-
-@router.post("/stop")
-async def stop(request: Request) -> JSONResponse:
-    _controller(request).stop()
-    return JSONResponse({"stopped": True})
 
 
 class SaveBody(BaseModel):
