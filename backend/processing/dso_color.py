@@ -127,26 +127,30 @@ def measure(rgb: np.ndarray, step: int = 4) -> dict:
 
 
 # ── 3. Retrait du vert ───────────────────────────────────────────────────
-def remove_green_u8(img8: np.ndarray) -> np.ndarray:
-    """SCNR neutre moyen lissé sur RGB uint8 étiré (voir removeGreen8).
-    Facteurs calculés à ¼ de la résolution, agrandis, appliqués par OpenCV
-    (≈ 4× plus rapide que numpy sur le Pi pour les passes pleine image)."""
-    h, w = img8.shape[:2]
+def remove_green(img: np.ndarray) -> np.ndarray:
+    """SCNR neutre moyen lissé (voir removeGreen8) sur RGB étiré, uint8 ou
+    float32 dans [0, 1] (même type en sortie). Facteurs calculés à ¼ de la
+    résolution, agrandis, appliqués par OpenCV (≈ 4× plus rapide que numpy
+    sur le Pi pour les passes pleine image)."""
+    is_u8 = img.dtype == np.uint8
+    vmax = 255.0 if is_u8 else 1.0
+    eps = 1e-3 * vmax / 255.0
+    h, w = img.shape[:2]
     sw, sh = max(1, -(-w // 4)), max(1, -(-h // 4))
-    small = cv2.resize(img8, (sw, sh), interpolation=cv2.INTER_AREA).astype(np.float32)
+    small = cv2.resize(img, (sw, sh), interpolation=cv2.INTER_AREA).astype(np.float32)
     small = cv2.blur(small, (3, 3), borderType=cv2.BORDER_REPLICATE)
     r, g, b = small[..., 0], small[..., 1], small[..., 2]
-    f = np.where(g > 1e-3, np.minimum(1.0, (r + b) / (2.0 * np.maximum(g, 1e-3))), 1.0)
+    f = np.where(g > eps, np.minimum(1.0, (r + b) / (2.0 * np.maximum(g, eps))), 1.0)
     if float(f.min()) >= 0.999:
-        return img8
+        return img
     den = r + f * g + b
-    l = np.where(den > 1e-3, (r + g + b) / np.maximum(den, 1e-3), 1.0)   # luminosité rétablie
+    l = np.where(den > eps, (r + g + b) / np.maximum(den, eps), 1.0)   # luminosité rétablie
     fac = cv2.resize(np.dstack([l, f * l, l]).astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)
-    out = cv2.multiply(img8, fac, dtype=cv2.CV_32F)
+    out = cv2.multiply(img, fac, dtype=cv2.CV_32F)
     c0, c1, c2 = cv2.split(out)
-    k = cv2.min(255.0 / cv2.max(cv2.max(cv2.max(c0, c1), c2), 1e-6), 1.0)   # teinte conservée
+    k = cv2.min(vmax / cv2.max(cv2.max(cv2.max(c0, c1), c2), 1e-6), 1.0)   # teinte conservée
     out = cv2.multiply(out, cv2.merge([k, k, k]))
-    return cv2.convertScaleAbs(out)
+    return cv2.convertScaleAbs(out) if is_u8 else out
 
 
 # ── Chaîne ───────────────────────────────────────────────────────────────
@@ -198,10 +202,31 @@ class DsoColor:
         M[[0, 1, 2], [0, 1, 2]] = gains
         M[:, 3] = target - med * gains
         out = cv2.transform(src if model is None else cv2.subtract(src, model), M)
+        # Hautes lumières : un pixel saturé (blanc, les trois canaux au
+        # plafond) deviendrait coloré après les gains (bleu ×1,3 → étoiles et
+        # noyaux bleus). S'il y a un plateau de saturation dans chaque canal,
+        # tous les canaux sont écrêtés au plafond le plus bas après gains.
+        sat = self._saturation(src)
+        if sat is not None:
+            top = float(np.min((sat - med) * gains + target))
+            np.minimum(out, top, out=out)
+            info["clip"] = round(top, 6)
         info.update(background=[round(float(x), 6) for x in med], signal_px=m["signal_px"],
                     wb_measured=m["gains"] is not None)
         self.last_info = info
         return out
+
+    @staticmethod
+    def _saturation(src: np.ndarray, min_px: int = 10) -> np.ndarray | None:
+        """Plafond de saturation par canal (98 % du max), ou None si aucun
+        canal n'a de plateau (≥ min_px pixels du sous-échantillon au plafond) :
+        une étoile simplement brillante n'est pas écrêtée."""
+        s = src[::2, ::2].reshape(-1, 3)
+        mx = s.max(axis=0)
+        lvl = (0.98 * mx).astype(np.float32)
+        if not all(int(np.count_nonzero(s[:, c] >= lvl[c])) >= min_px for c in range(3)):
+            return None
+        return lvl
 
     def key(self) -> tuple:
         """Réglages qui changent le rendu, sans les gains auto (mesurés à
@@ -210,8 +235,9 @@ class DsoColor:
         gains = () if p.wb_auto else (p.wb_r, p.wb_b)
         return (p.neutral_bg, p.wb_auto, p.scnr, p.gradient, p.gradient_degree) + gains
 
-    def finish_u8(self, img8: np.ndarray) -> np.ndarray:
-        return remove_green_u8(img8) if self.params.scnr else img8
+    def finish(self, img: np.ndarray) -> np.ndarray:
+        """Après étirement (uint8 ou float [0, 1]) : retrait du vert."""
+        return remove_green(img) if self.params.scnr else img
 
     def as_dict(self) -> dict:
         from dataclasses import asdict

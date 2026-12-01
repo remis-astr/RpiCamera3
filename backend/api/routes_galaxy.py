@@ -70,6 +70,7 @@ async def preset(body: PresetBody, request: Request) -> JSONResponse:
 
 
 class CameraBody(BaseModel):
+    engine: Literal["rpicamera3", "multicam"] = "rpicamera3"   # multicam = DSO de Multicam sous Node
     alignment_mode: Literal["none", "translation", "rotation", "affine"] = AlignmentMode.ROTATION
     stacking_method: Literal["mean", "kappa_sigma", "winsorized"] = "mean"
     stacking_kappa: float = Field(2.5, ge=1.0, le=5.0)
@@ -97,7 +98,7 @@ async def camera_start(body: CameraBody, request: Request) -> JSONResponse:
     pause_preview(app)
     await asyncio.to_thread(app.state.camera.set_raw_only, "galaxy", True)   # aperçu de l'empilement à la place
     try:
-        ctrl.start_camera(app.state.camera, cfg)
+        ctrl.start_camera(app.state.camera, cfg, body.engine)
     except Exception as exc:
         await asyncio.to_thread(app.state.camera.set_raw_only, "galaxy", False)
         resume_preview(app)

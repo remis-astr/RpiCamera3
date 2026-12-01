@@ -83,7 +83,8 @@ async def start_replay(body: ReplayBody, request: Request) -> JSONResponse:
 
 
 class StretchBody(BaseModel):
-    method: str | None = Field(None, pattern="^(gamma|asinh|ghs)$")
+    method: str | None = Field(None, pattern="^(gamma|asinh|ghs|auto)$")   # auto : Live/Galaxy
+    auto_target: float | None = Field(None, ge=0.02, le=0.5)
     black_pct: float | None = Field(None, ge=0.0, le=50.0)
     white_pct: float | None = Field(None, ge=50.0, le=100.0)
     gamma: float | None = Field(None, ge=0.05, le=3.0)

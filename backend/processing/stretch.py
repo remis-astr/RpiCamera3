@@ -11,15 +11,30 @@ en LUT (LUT_SIZE points) puis on indexe — le GHS par pixel de Rpicamera2
 
 L'étirement est global (mêmes bornes pour R, V, B) : il préserve la balance
 des couleurs du stack. Les percentiles sont estimés sur un sous-échantillon.
+
+Méthode « auto » (ciel profond, portée de web/multicam/auto_stretch.js) :
+arcsinh à couleurs préservées (Lupton et al. 2004) — la courbe porte sur la
+luminance I = (R+G+B)/3 et les trois canaux sont multipliés par le même
+facteur f(I)/I : teintes et rapports de couleur gardés, le cœur des étoiles
+et des galaxies ne délave plus en blanc. Bornes déduites de l'image : noir
+de chaque canal = médiane − 2,8 σ (fond neutre), blanc = quantile 99,995 %
+de la luminance, force β telle que le fond tombe au niveau visé (auto_target).
+Dépassement de 1 : les trois canaux réduits ensemble (teinte gardée).
+
+stretch_f32 rend du float [0, 1] (Galaxy filtre sans quantification 8 bits) ;
+stretch_u8 en est la version 8 bits.
 """
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 
+import cv2
 import numpy as np
 
 LUT_SIZE = 4096
-METHODS = ("gamma", "asinh", "ghs")
+LUT_SIZE_F = 65536          # LUT de la sortie float (pas de marches visibles)
+METHODS = ("gamma", "asinh", "ghs", "auto")
+AUTO_SHADOWS = -2.8         # noir = médiane − 2,8 σ (comme auto_stretch.js)
 
 
 @dataclass
@@ -34,6 +49,7 @@ class StretchParams:
     ghs_SP: float = 0.2        # GHS : point de symétrie
     ghs_LP: float = 0.0        # GHS : protection des ombres (≤ SP)
     ghs_HP: float = 1.0        # GHS : protection des hautes lumières (≥ SP)
+    auto_target: float = 0.15  # auto : niveau visé pour le fond de ciel (0-1)
 
     def update(self, **kwargs) -> None:
         for k, v in kwargs.items():
@@ -99,9 +115,9 @@ def _ghs_curve(x: np.ndarray, D: float, b: float, SP: float, LP: float, HP: floa
     return (y - y0) / (y1 - y0)
 
 
-def curve(p: StretchParams) -> np.ndarray:
-    """LUT float32 [0,1] (LUT_SIZE points) de la méthode choisie."""
-    x = np.linspace(0.0, 1.0, LUT_SIZE)
+def curve(p: StretchParams, size: int = LUT_SIZE) -> np.ndarray:
+    """LUT float32 [0,1] (size points) de la méthode choisie (hors auto)."""
+    x = np.linspace(0.0, 1.0, size)
     if p.method == "asinh":
         f = max(float(p.asinh_factor), 1e-3)
         y = np.arcsinh(x * f) / np.arcsinh(f)
@@ -112,10 +128,92 @@ def curve(p: StretchParams) -> np.ndarray:
     return np.clip(y, 0.0, 1.0).astype(np.float32)
 
 
+# ── Auto : arcsinh à couleurs préservées ─────────────────────────────────
+def _beta_for(x: float, t: float) -> float:
+    """β tel que asinh(β x)/asinh(β) = t (bissection en échelle log)."""
+    if not (x > 0) or x >= t:
+        return 1e-3
+    a, b = 1e-3, 1e8
+    for _ in range(70):
+        c = (a * b) ** 0.5
+        if np.arcsinh(c * x) / np.arcsinh(c) < t:
+            a = c
+        else:
+            b = c
+    return (a * b) ** 0.5
+
+
+def auto_params(rgb: np.ndarray, target: float) -> dict:
+    """Noir par canal, blanc et β mesurés sur l'image (sous-échantillons)."""
+    s = rgb[::4, ::4].reshape(-1, 3).astype(np.float32)
+    med = np.median(s, axis=0)
+    mad = np.median(np.abs(s - med), axis=0)
+    sigma = float(1.4826 * mad.mean())
+    c0 = med + AUTO_SHADOWS * sigma                    # noir de chaque canal
+    # blanc : quantile haut de la luminance, sur un échantillon plus dense
+    lum = (rgb[::2, ::2].reshape(-1, 3) - c0).mean(axis=1)
+    white = max(float(np.quantile(lum, 0.99995)), -AUTO_SHADOWS * sigma * 4, 1e-12)
+    bg = -AUTO_SHADOWS * sigma                         # fond au-dessus du noir
+    t = float(min(0.5, max(0.02, target)))
+    return {"c0": c0, "white": white, "beta": _beta_for(bg / white, t)}
+
+
+def _auto_f32(rgb: np.ndarray, p: StretchParams) -> np.ndarray:
+    """Passes pleine image en OpenCV (les réductions numpy sur l'axe des
+    canaux coûtent ~100 ms chacune en 1080p)."""
+    a = auto_params(rgb, p.auto_target)
+    beta, inv_w = a["beta"], 1.0 / a["white"]
+    M = np.zeros((3, 4), np.float32)
+    M[[0, 1, 2], [0, 1, 2]] = inv_w
+    M[:, 3] = -a["c0"] * inv_w
+    x = cv2.max(cv2.transform(np.ascontiguousarray(rgb, dtype=np.float32), M), 0.0)
+    I = cv2.transform(x, np.full((1, 3), 1.0 / 3.0, np.float32))      # luminance (H, W)
+    # f(I)/I par LUT sur [0, 1] (limite β/asinh(β) en 0) ; I > 1 : calcul direct
+    xs = np.linspace(0.0, 1.0, LUT_SIZE_F, dtype=np.float64)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        g = np.where(xs > 0, np.arcsinh(beta * xs) / np.arcsinh(beta) / xs, beta / np.arcsinh(beta))
+    g = g.astype(np.float32)
+    idx = cv2.min(I, 1.0) * np.float32(LUT_SIZE_F - 1)
+    k = g[idx.astype(np.int32)]
+    hi = I > 1.0
+    if hi.any():
+        Ih = I[hi]
+        k[hi] = (np.arcsinh(beta * Ih) / np.arcsinh(beta) / Ih).astype(np.float32)
+    x = cv2.multiply(x, cv2.merge([k, k, k]))
+    c0_, c1_, c2_ = cv2.split(x)
+    m = cv2.max(cv2.max(c0_, c1_), c2_)
+    if float(m.max()) > 1.0:                           # teinte gardée au plafond
+        r = cv2.min(1.0 / cv2.max(m, 1e-12), 1.0)
+        x = cv2.multiply(x, cv2.merge([r, r, r]))
+    return x
+
+
 # ── Application ──────────────────────────────────────────────────────────
+def stretch_f32(rgb: np.ndarray, p: StretchParams | None = None) -> np.ndarray:
+    """Image linéaire (échelle quelconque) → float32 [0, 1] étiré, même forme."""
+    p = p or StretchParams()
+    if p.method == "auto" and rgb.ndim == 3 and rgb.shape[2] == 3:
+        return _auto_f32(rgb, p)
+    sample = rgb[::4, ::4] if rgb.ndim >= 2 and min(rgb.shape[:2]) >= 64 else rgb
+    lo, hi = np.percentile(sample, (p.black_pct, p.white_pct))
+    span = max(float(hi - lo), 1e-6)
+    lut = curve(p, LUT_SIZE_F)
+    idx = (rgb.astype(np.float32) - lo) * ((LUT_SIZE_F - 1) / span)
+    np.clip(idx, 0, LUT_SIZE_F - 1, out=idx)
+    return lut[idx.astype(np.intp)]
+
+
+def to_u8(img: np.ndarray) -> np.ndarray:
+    """float [0, 1] → uint8 arrondi."""
+    return cv2.convertScaleAbs(img, alpha=255.0) if img.dtype == np.float32 else \
+        np.clip(np.round(img * 255.0), 0, 255).astype(np.uint8)
+
+
 def stretch_u8(rgb: np.ndarray, p: StretchParams | None = None) -> np.ndarray:
     """Image linéaire (échelle quelconque) → uint8 étiré, même forme."""
     p = p or StretchParams()
+    if p.method == "auto" and rgb.ndim == 3 and rgb.shape[2] == 3:
+        return to_u8(_auto_f32(rgb, p))
     sample = rgb[::4, ::4] if rgb.ndim >= 2 and min(rgb.shape[:2]) >= 64 else rgb
     lo, hi = np.percentile(sample, (p.black_pct, p.white_pct))
     span = max(float(hi - lo), 1e-6)

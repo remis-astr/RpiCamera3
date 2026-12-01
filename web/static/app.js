@@ -698,8 +698,9 @@ function wireBrowse(prefix, opts) {
 // ré-affichage immédiat côté serveur, même une fois l'empilement arrêté.
 // L'histogramme est celui de l'image affichée (calculé par la page).
 const ST_FIELDS = [   // id, clé serveur, libellé, min, max, pas, décimales, méthode
-  ["black", "black_pct", "Point noir", 0, 20, 0.1, 1, null, " %"],
-  ["white", "white_pct", "Point blanc", 90, 100, 0.05, 2, null, " %"],
+  ["black", "black_pct", "Point noir", 0, 20, 0.1, 1, "~auto", " %"],
+  ["white", "white_pct", "Point blanc", 90, 100, 0.05, 2, "~auto", " %"],
+  ["target", "auto_target", "Fond de ciel visé", 0.05, 0.35, 0.01, 2, "auto"],
   ["gamma", "gamma", "Gamma", 0.05, 3, 0.01, 2, "gamma"],
   ["asinh", "asinh_factor", "Force asinh", 1, 200, 1, 0, "asinh"],
   ["D", "ghs_D", "Force D", 0, 10, 0.05, 2, "ghs"],
@@ -708,21 +709,28 @@ const ST_FIELDS = [   // id, clé serveur, libellé, min, max, pas, décimales, 
   ["LP", "ghs_LP", "Protection ombres LP", 0, 1, 0.005, 3, "ghs"],
   ["HP", "ghs_HP", "Protection hautes lumières HP", 0, 1, 0.005, 3, "ghs"],
 ];
-function stretchPanel(prefix, mode, imgId) {
+// withAuto : méthode « Auto » (arcsinh à couleurs préservées, ciel profond)
+// proposée seulement là où elle a été demandée (Live Stack, Galaxy).
+function stretchPanel(prefix, mode, imgId, { withAuto = false } = {}) {
   const box = $(prefix + "-stretch"), id = (k) => `${prefix}-st-${k}`;
   box.innerHTML = `<legend>${box.dataset.legend}</legend>
     <canvas class="st-hist" id="${id("hist")}"></canvas>
     <div class="st-meta" id="${id("meta")}"></div>
     <select id="${id("method")}">
-      <option value="gamma">Percentile + gamma</option><option value="asinh">Asinh</option><option value="ghs">GHS</option>
-    </select>` + ST_FIELDS.map(([k, , label, mn, mx, step, , m, unit]) =>
+      ${withAuto ? '<option value="auto">Auto (couleurs préservées)</option>' : ""}<option value="gamma">Percentile + gamma</option><option value="asinh">Asinh</option><option value="ghs">GHS</option>
+    </select>` + ST_FIELDS.filter((f) => withAuto || f[7] !== "auto").map(([k, , label, mn, mx, step, , m, unit]) =>
       `<div${m ? ` data-for="${m}"` : ""}><label>${label} <span id="${id(k)}-v"></span>${unit || ""}</label>
        <input type="range" id="${id(k)}" min="${mn}" max="${mx}" step="${step}"></div>`).join("");
-  const visible = () => box.querySelectorAll("[data-for]").forEach((d) => d.hidden = d.dataset.for !== $(id("method")).value);
+  // data-for="m" : visible pour la méthode m ; "~m" : masqué pour m
+  const visible = () => box.querySelectorAll("[data-for]").forEach((d) => {
+    const f = d.dataset.for, m = $(id("method")).value;
+    d.hidden = f.startsWith("~") ? m === f.slice(1) : m !== f;
+  });
   const show = (p) => {
     if (!p) return;
     $(id("method")).value = p.method;
     for (const [k, key, , , , , dec] of ST_FIELDS) {
+      if (!$(id(k)) || p[key] === undefined) continue;
       $(id(k)).value = p[key];
       $(id(k) + "-v").textContent = Number(p[key]).toFixed(dec);
     }
@@ -738,6 +746,7 @@ function stretchPanel(prefix, mode, imgId) {
   };
   for (const [k, key, , , , , dec] of ST_FIELDS) {
     const el = $(id(k));
+    if (!el) continue;
     el.addEventListener("input", () => $(id(k) + "-v").textContent = Number(el.value).toFixed(dec));
     el.addEventListener("change", () => post({ [key]: parseFloat(el.value) }));
   }
@@ -927,7 +936,7 @@ $("ls-replay").addEventListener("click", () => {
   if (!lsPick.ref) { $("ls-status").textContent = "Choisir une vidéo SER ou un dossier de poses (Parcourir…)"; return; }
   livePost("replay", { rel: lsPick.ref, bl_scale: 1.0, ...liveParams() });
 });
-const lsStretch = stretchPanel("ls", "live", "livestk-stack");
+const lsStretch = stretchPanel("ls", "live", "livestk-stack", { withAuto: true });
 
 // Couleur du stack (gradient, fond neutre, balance, vert) — Live Stack et
 // Galaxy : panneau construit dans <fieldset id="{px}-color">, envoi immédiat
@@ -1191,15 +1200,17 @@ $("gx-sigma").addEventListener("input", (e) => $("gx-sigma-v").textContent = Num
 // rafraîchissement du statut (1 s) l'effacerait aussitôt.
 let gxStartError = "";
 $("gx-start").addEventListener("click", async () => {
+  localStorage.setItem("galaxy.engine", $("gx-engine").value);
   const r = await galaxyPost("camera/start", {
-    alignment_mode: $("gx-align").value, stacking_method: $("gx-stack").value,
+    engine: $("gx-engine").value, alignment_mode: $("gx-align").value, stacking_method: $("gx-stack").value,
     min_stars: parseInt($("gx-stars").value), star_sigma: parseFloat($("gx-sigma").value),
   });
   gxStartError = r.error || (r.detail ? "réglage refusé" : "");
   if (!gxStartError) { $("gx-image").removeAttribute("src"); gxLastPasses = -1; }
 });
 $("gx-stop").addEventListener("click", () => { gxStartError = ""; galaxyPost("camera/stop"); });
-const gxStretch = stretchPanel("gx", "galaxy", "gx-image");
+$("gx-engine").value = localStorage.getItem("galaxy.engine") || "multicam";
+const gxStretch = stretchPanel("gx", "galaxy", "gx-image", { withAuto: true });
 const gxColor = colorPanel("gx", "galaxy", () => {});   // le filtre repasse : l'image suit via passes
 const gxPick = wireBrowse("gx", { title: "Image à filtrer (Galaxy)", exts: [".png", ".jpg", ".jpeg", ".tif", ".tiff", ".fits", ".fit"] });
 $("gx-load").addEventListener("click", () => {
@@ -1243,6 +1254,9 @@ async function galaxyRefresh() {
     if (s.source === "camera") {
       txt += ` · ${run === "live" ? "empilement en cours" : run ? "arrêt en cours" : "arrêté"}` +
              ` — ${p.seen} vues, ${p.stacked} empilées, ${p.rejected} rejetées`;
+      const rep = s.stack.report;
+      if (s.stack.engine === "multicam" && rep)
+        txt += ` · ${rep.stars ?? "?"} étoiles, HFR ${rep.hfr != null ? rep.hfr.toFixed(1) : "?"} px, ${rep.hotPixels ?? 0} pixels chauds`;
       if (p.rejected >= 5 && p.stacked <= 1)
         txt += " ⚠ images rejetées : alignement impossible (trop peu d'étoiles ?). Allonger la pose, baisser les étoiles min ou le seuil, puis redémarrer";
     }

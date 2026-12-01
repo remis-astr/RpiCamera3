@@ -464,18 +464,26 @@ class GalaxyEnhancer:
           5. LAB → BGR (couleur originale inchangée)
 
         Args:
-            img_bgr : np.ndarray uint8 (H, W, 3) BGR
+            img_bgr : np.ndarray (H, W, 3) BGR, uint8 ou float32 dans [0, 1]
         Returns:
-            np.ndarray uint8 (H, W, 3) BGR
+            np.ndarray BGR, même type que l'entrée
+
+        En float32, la luminance garde toute sa finesse : en uint8 (256
+        niveaux), le gamma boost étire les halos faibles en marches visibles.
         """
         if not self.enabled:
             return img_bgr
         if img_bgr.ndim != 3 or img_bgr.shape[2] != 3:
             return img_bgr
+        is_float = img_bgr.dtype != np.uint8
 
         # --- Séparation luminance / couleur ---
+        # LAB float32 : L dans [0, 100] ; LAB uint8 : L × 255/100
+        if is_float:
+            img_bgr = np.clip(img_bgr.astype(np.float32, copy=False), 0.0, 1.0)
         lab = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2LAB)
-        L_f = lab[:, :, 0].astype(np.float32) / 255.0
+        l_scale = 100.0 if is_float else 255.0
+        L_f = lab[:, :, 0].astype(np.float32) / l_scale
 
         # --- 1. Star reduction ---
         L = self._star_reduce(L_f)
@@ -495,5 +503,8 @@ class GalaxyEnhancer:
 
         # --- Recombinaison (canaux couleur A,B inchangés) ---
         lab_out          = lab.copy()
+        if is_float:
+            lab_out[:, :, 0] = L * 100.0
+            return np.clip(cv2.cvtColor(lab_out, cv2.COLOR_LAB2BGR), 0.0, 1.0)
         lab_out[:, :, 0] = (L * 255.0).astype(np.uint8)
         return cv2.cvtColor(lab_out, cv2.COLOR_LAB2BGR)

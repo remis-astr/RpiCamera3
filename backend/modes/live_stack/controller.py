@@ -23,7 +23,7 @@ from backend.capture.ser import SerReader
 from backend.modes.live_stack.config import AlignmentMode, LiveStackConfig
 from backend.modes.live_stack.engine import LiveStackEngine
 from backend.processing.dso_color import DsoColor
-from backend.processing.stretch import StretchParams, stretch_u8
+from backend.processing.stretch import StretchParams, stretch_f32, to_u8
 
 log = logging.getLogger(__name__)
 
@@ -267,10 +267,14 @@ class LiveStackController:
                 self.last_jpeg = buf.tobytes()
         return bgr
 
+    def _display_f32(self, rgb: np.ndarray) -> np.ndarray:
+        """Stack linéaire → RGB float [0, 1] affiché : couleur linéaire
+        (gradient, fond neutre, balance), étirement, puis retrait du vert.
+        Float : Galaxy filtre ce rendu sans quantification 8 bits."""
+        return self.color.finish(stretch_f32(self.color.linear(rgb), self.stretch))
+
     def _display_u8(self, rgb: np.ndarray) -> np.ndarray:
-        """Stack linéaire → RGB uint8 affiché : couleur linéaire (gradient,
-        fond neutre, balance), étirement, puis retrait du vert."""
-        return self.color.finish_u8(stretch_u8(self.color.linear(rgb), self.stretch))
+        return to_u8(self._display_f32(rgb))
 
     def set_color(self, **kwargs) -> dict:
         """Change la couleur d'affichage et ré-affiche le dernier stack."""

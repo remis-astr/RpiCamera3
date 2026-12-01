@@ -11,6 +11,11 @@ sources :
   - **fichier** : une image de la galerie (PNG/JPG 8 ou 16 bits, FITS mono
     ou RGB) — les sources non 8-bit sont étirées comme l'affichage Live.
 
+Toute la chaîne est en float32 [0, 1] (image de base, filtre, résultat) : en
+8 bits, le gamma boost du filtre étirait les halos faibles d'un stack lisse
+en paliers (49 % de voisins égaux contre 0,2 %), et le FITS sauvé n'avait que
+256 niveaux. Seuls l'aperçu JPEG et le PNG sont en 8 bits.
+
 Couleur (fond neutre, balance, vert, gradient : backend/processing/dso_color.py)
 avant le filtre, comme l'étirement : réglages de l'onglet Live Stack en suivi
 du Live, réglages propres à Galaxy (self.stack.color) pour l'empilement
@@ -38,7 +43,7 @@ import numpy as np
 
 from backend.modes.galaxy.filter import GALAXY_PRESETS, GalaxyEnhancer
 from backend.modes.live_stack.controller import LiveStackController
-from backend.processing.stretch import StretchParams, stretch_u8
+from backend.processing.stretch import StretchParams, stretch_f32, to_u8
 
 log = logging.getLogger(__name__)
 
@@ -60,8 +65,9 @@ def load_fits_rgb(path: Path) -> np.ndarray:
 
 
 def load_image_bgr(path: Path) -> np.ndarray:
-    """Charge une image PNG/JPG/TIFF de la galerie en BGR uint8 (étirée si
-    > 8 bits). Les FITS passent par load_fits_rgb (couleur de Galaxy)."""
+    """Charge une image PNG/JPG/TIFF de la galerie en BGR float32 [0, 1]
+    (étirée si > 8 bits). Les FITS passent par load_fits_rgb (couleur de
+    Galaxy)."""
     img = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
     if img is None:
         raise ValueError(f"image illisible: {path.name}")
@@ -71,12 +77,13 @@ def load_image_bgr(path: Path) -> np.ndarray:
         img = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
     if img.dtype != np.uint8:   # PNG 16 bits : étirement comme l'affichage
         rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB).astype(np.float32)
-        img = cv2.cvtColor(stretch_u8(rgb, StretchParams()), cv2.COLOR_RGB2BGR)
-    return img
+        return cv2.cvtColor(stretch_f32(rgb, StretchParams()), cv2.COLOR_RGB2BGR)
+    return img.astype(np.float32) * np.float32(1.0 / 255.0)
 
 
 def _jpeg(bgr: np.ndarray) -> bytes:
-    ok, buf = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 88])
+    ok, buf = cv2.imencode(".jpg", to_u8(bgr) if bgr.dtype != np.uint8 else bgr,
+                           [cv2.IMWRITE_JPEG_QUALITY, 88])
     return buf.tobytes() if ok else b""
 
 
@@ -169,11 +176,14 @@ class GalaxyController:
         """'live' tant que l'empilement propre occupe la caméra (comme les autres modes)."""
         return self.stack.mode
 
-    def start_camera(self, camera, config) -> None:
+    def start_camera(self, camera, config, engine: str = "rpicamera3") -> None:
+        """engine : "rpicamera3" (rapide) ou "multicam" (pipeline ciel
+        profond Multicam sous Node : pixels chauds, verts égalisés, tri et
+        pondération sur les étoiles, drizzle Bayer — voir dso_node.py)."""
         if self.stack.mode:
             raise RuntimeError("empilement Galaxy déjà actif")
         self.stack.config = config
-        self.stack.use_engine("rpicamera3")
+        self.stack.use_engine(engine)
         with self._lock:
             self.source, self.source_name = "camera", "Caméra"
             self._base = self.result = None
@@ -275,7 +285,7 @@ class GalaxyController:
             return
         # Même étirement et même couleur que l'aperçu du stack suivi : on
         # filtre ce que l'utilisateur a réglé et voit là-bas.
-        img = cv2.cvtColor(ls._display_u8(rgb), cv2.COLOR_RGB2BGR)
+        img = cv2.cvtColor(ls._display_f32(rgb), cv2.COLOR_RGB2BGR)
         with self._lock:
             if self.source != source:
                 return
@@ -291,7 +301,7 @@ class GalaxyController:
         if rgb is None or color.key() == self._file_key:
             return
         key = color.key()
-        img = cv2.cvtColor(color.finish_u8(stretch_u8(color.linear(rgb), StretchParams())),
+        img = cv2.cvtColor(color.finish(stretch_f32(color.linear(rgb), StretchParams())),
                            cv2.COLOR_RGB2BGR)
         with self._lock:
             if self.source != "file" or self._file_rgb is not rgb:
@@ -348,8 +358,8 @@ class GalaxyController:
 
     # ── Sortie ───────────────────────────────────────────────────────────
     def save(self, formats=("png",)) -> dict:
-        """Image filtrée : PNG et/ou FITS (RGB float32, valeurs 0-1 de
-        l'image 8 bits filtrée — le filtre travaille après étirement)."""
+        """Image filtrée : PNG 8 bits et/ou FITS RGB float32 (valeurs 0-1 de
+        l'image filtrée en float — le filtre travaille après étirement)."""
         with self._lock:
             out_img = self.result
         if out_img is None:
@@ -357,14 +367,15 @@ class GalaxyController:
         base = self.storage.stack_path("galaxy", "png")
         out = {}
         if "png" in formats:
-            cv2.imwrite(str(base), out_img)
+            cv2.imwrite(str(base), to_u8(out_img) if out_img.dtype != np.uint8 else out_img)
             out["png"] = str(base.relative_to(self.storage.base))
         if "fits" in formats:
             from backend.capture.fits_writer import write_stack_fits
             fits_path = base.with_suffix(".fits")
             rgb = cv2.cvtColor(out_img, cv2.COLOR_BGR2RGB).astype(np.float32)
+            full = 255.0 if out_img.dtype == np.uint8 else 1.0
             from backend.astrometry.fits_wcs import solve_cards
-            write_stack_fits(fits_path, rgb, full_scale=255.0, cards=solve_cards(rgb), stackmod="galaxy")
+            write_stack_fits(fits_path, rgb, full_scale=full, cards=solve_cards(rgb), stackmod="galaxy")
             out["fits"] = str(fits_path.relative_to(self.storage.base))
         return out
 
@@ -375,7 +386,9 @@ class GalaxyController:
                 "elapsed_ms": self.elapsed_ms, "error": self.error,
                 "size": None if base is None else [base.shape[1], base.shape[0]],
                 "live_stacked": self._live_seen if self.source == "live" else None,
-                "stack": {"mode": self.stack.mode, "progress": dict(self.stack.progress)},
+                "stack": {"mode": self.stack.mode, "progress": dict(self.stack.progress),
+                          "engine": self.stack.engine_name,
+                          "report": getattr(self.stack.engine, "last_report", None)},
                 "stretch": self.stack.stretch.as_dict(),
                 "color": self.stack.color.as_dict(),
                 "preset": self.preset, "params": self.params(),
