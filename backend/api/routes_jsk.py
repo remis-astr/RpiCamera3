@@ -137,8 +137,11 @@ async def start_replay(body: ReplayBody, request: Request) -> JSONResponse:
         return JSONResponse({"error": "déjà actif"}, status_code=409)
     release_others(request.app, "jsk")
     path = resolve_ref(request.app, body.rel)
-    if path is None or path.suffix.lower() != ".ser":
-        return JSONResponse({"error": "SER introuvable"}, status_code=404)
+    from backend.modes.live_stack.controller import POSE_EXTS, pose_files
+    ok = path is not None and (path.suffix.lower() == ".ser" or path.suffix.lower() in POSE_EXTS
+                               or (path.is_dir() and pose_files(path)))
+    if not ok:
+        return JSONResponse({"error": "SER ou série de poses FITS/DNG introuvable"}, status_code=404)
     ctrl.configure(**{k: v for k, v in body.model_dump().items() if k not in ("rel", "fps")})
     ctrl.start_replay(str(path), fps=body.fps)
     return JSONResponse({"started": "replay", "file": path.name})

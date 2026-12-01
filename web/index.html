@@ -428,7 +428,7 @@
         <button class="btn" id="jsk-save-fits" title="Image RAW empilée, linéaire (retraitement)">💾 FITS</button>
       </div>
       <fieldset class="rec">
-        <legend>Rendu d'un SER → MP4 traité</legend>
+        <legend>Rendu d'un SER ou d'une série FITS/DNG → MP4 traité</legend>
         <div class="pick"><button class="btn" id="jsk-browse">📂 Parcourir…</button><span class="pick-name" id="jsk-picked">aucun fichier choisi</span></div>
         <button class="btn" id="jsk-replay">⏺ Rendre</button>
       </fieldset>
@@ -868,6 +868,10 @@
   <div class="picker-box">
     <div class="picker-head">
       <strong id="picker-title">Choisir un fichier</strong>
+      <button class="btn" id="picker-pc" title="Envoie un ou plusieurs fichiers de cet ordinateur sur le Pi (stockage/imports)">💻 Ce PC : fichiers…</button>
+      <button class="btn" id="picker-pc-dir" title="Envoie un dossier de poses de cet ordinateur sur le Pi (stockage/imports)" hidden>💻 Ce PC : dossier…</button>
+      <input type="file" id="picker-pc-in" multiple hidden>
+      <input type="file" id="picker-pc-dir-in" webkitdirectory hidden>
       <button class="btn" id="picker-close" aria-label="Fermer">✕</button>
     </div>
     <div class="picker-nav">

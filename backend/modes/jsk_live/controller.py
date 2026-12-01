@@ -22,11 +22,48 @@ import time
 import cv2
 import numpy as np
 
+from pathlib import Path
+
 from backend.capture.ser import SerReader, unix_from_ticks
+from backend.capture.video import _BAYER_TO_COLOR_ID
+from backend.modes.live_stack.controller import (POSE_EXTS, _replay_bayer_info, dng_info,
+                                                 pose_files, read_pose)
 from backend.processing.timestamp import draw_timestamp
 from backend.modes.jsk_live.engine import JSKLiveProcessor
 
 log = logging.getLogger(__name__)
+
+# Motif Bayer → conversion OpenCV vers RGB (OpenCV nomme le motif décalé d'un pixel)
+_BAYER_CV = {"RGGB": cv2.COLOR_BayerBG2RGB, "BGGR": cv2.COLOR_BayerRG2RGB,
+             "GRBG": cv2.COLOR_BayerGB2RGB, "GBRG": cv2.COLOR_BayerGR2RGB}
+_COLOR_TO_BAYER = {v: k for k, v in _BAYER_TO_COLOR_ID.items()}
+
+
+def _pose_time(f: Path) -> float | None:
+    """Heure de prise d'une pose (s Unix) pour l'incrustation : DATE-OBS (ou
+    DATE) du FITS en UTC ; DateTimeOriginal du DNG (heure locale). None si
+    absente ou antérieure à 2000 : pas d'incrustation plutôt qu'une heure fausse."""
+    from datetime import datetime, timezone
+    try:
+        if f.suffix.lower() == ".dng":
+            import tifffile
+            with tifffile.TiffFile(f) as t:
+                exif = t.pages[0].tags.get("ExifTag")
+                txt = (exif.value.get("DateTimeOriginal") if exif else None) or \
+                    getattr(t.pages[0].tags.get("DateTime"), "value", None)
+            t = datetime.strptime(txt.strip("\0 "), "%Y:%m:%d %H:%M:%S").timestamp() if txt else None
+            return t if t and t > 946684800 else None
+        from astropy.io import fits as _fits
+        h = _fits.getheader(f)
+        txt = h.get("DATE-OBS") or h.get("DATE")
+        if not txt:
+            return None
+        d = datetime.fromisoformat(str(txt).strip())
+        t = (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).timestamp()
+        # Horloge non réglée à la prise (ex. INDI pylibcamera : 1970) : pas d'heure
+        return t if t > 946684800 else None
+    except Exception:
+        return None
 
 
 class JSKController:
@@ -192,6 +229,7 @@ class JSKController:
         self.recording = record
         # Flux live déjà sur l'échelle 16 bits (12 bits ×16 ou ClearHDR)
         self.processor.black = float(camera.profile.black_level or 0)
+        self.processor.bayer_pattern = _BAYER_CV["RGGB"]   # IMX585 (un rejeu a pu le changer)
         self._src_bits = camera.raw_bits
         self.mode = "live"
         self._fps = fps
@@ -234,15 +272,19 @@ class JSKController:
             if self._thread is threading.current_thread():
                 self.mode = None
 
-    # ── Rejeu/rendu SER → MP4 traité ─────────────────────────────────────
-    def start_replay(self, ser_path: str, fps: float = 25.0) -> None:
+    # ── Rejeu/rendu SER ou série de poses FITS/DNG → MP4 traité ──────────
+    def start_replay(self, path: str, fps: float = 25.0) -> None:
         if self.mode:
             raise RuntimeError("JSK déjà actif")
+        src = Path(path)
+        if src.is_file() and src.suffix.lower() in POSE_EXTS:
+            src = src.parent   # une pose choisie : toute sa série est rendue
         self._reset()
         self.recording = True
         self.mode = "replay"
         self._fps = fps
-        self._thread = threading.Thread(target=self._replay_loop, args=(ser_path,),
+        target = self._replay_loop if src.suffix.lower() == ".ser" else self._replay_poses
+        self._thread = threading.Thread(target=target, args=(str(src),),
                                         daemon=True, name="jsk-replay")
         self._thread.start()
 
@@ -250,6 +292,8 @@ class JSKController:
         stop = self._stop   # signal propre à CETTE exécution (voir _reset)
         try:
             with SerReader(ser_path) as r:
+                self.processor.bayer_pattern = _BAYER_CV.get(
+                    _COLOR_TO_BAYER.get(r.header.color_id, "RGGB"), _BAYER_CV["RGGB"])
                 self.progress["total"] = r.n_frames
                 # Un SER stocke les VRAIES valeurs à sa profondeur (pas de
                 # MSB-justification) : on monte sur l'échelle 16 bits du moteur.
@@ -278,6 +322,60 @@ class JSKController:
                         self._emit(rgb, unix_from_ticks(stamps[i]) if stamps and stamps[i] else None)
         except Exception:
             log.exception("Rejeu JSK interrompu")
+        finally:
+            self._close_writer()
+            if self._thread is threading.current_thread():
+                self.mode = None
+
+    def _replay_poses(self, folder: str) -> None:
+        """Série de poses FITS ou DNG (ordre naturel des noms) rendue comme un
+        SER. read_pose() livre le DNG déjà justifié MSB ; le FITS (vraies
+        valeurs, BITDEPTH) est monté sur l'échelle 16 bits. Poses illisibles
+        ou de taille différente : sautées, pas fatales."""
+        stop = self._stop
+        try:
+            files = pose_files(Path(folder))
+            self.progress["total"] = len(files)
+            if not files:
+                return
+            pattern, black16, shift = _replay_bayer_info(Path(folder))
+            self.processor.bayer_pattern = _BAYER_CV.get(pattern, _BAYER_CV["RGGB"])
+            if files[0].suffix.lower() == ".dng":
+                self._src_bits = 16 - dng_info(files[0])[1]
+            else:
+                self._src_bits = 16 - shift
+            shape = None
+            for i, f in enumerate(files):
+                if stop.is_set():
+                    break
+                try:
+                    data = read_pose(f)
+                except Exception as exc:
+                    log.warning("Rendu JSK : pose illisible sautée %s (%s)", f.name, exc)
+                    self.progress["unreadable"] = self.progress.get("unreadable", 0) + 1
+                    continue
+                if data.ndim != 2 or (shape is not None and data.shape != shape):
+                    log.warning("Rendu JSK : pose non RAW ou de taille différente sautée %s", f.name)
+                    self.progress["unreadable"] = self.progress.get("unreadable", 0) + 1
+                    continue
+                f16 = data.astype(np.uint16)
+                if shift:
+                    f16 <<= shift
+                if shape is None:
+                    shape = data.shape
+                    # Noir de l'en-tête, sinon estimé comme pour un SER
+                    self.processor.black = black16 or min(3200.0, float(np.percentile(f16, 0.5)))
+                t0 = time.perf_counter()
+                self.processor.add_raw_frame(f16)
+                self.progress["frames"] = i + 1
+                rgb = self.processor.process_current()
+                self._timing(t0)
+                if rgb is not None:
+                    if self._writer is None:
+                        self._open_writer(rgb.shape[1], rgb.shape[0], self._fps)
+                    self._emit(rgb, _pose_time(f))
+        except Exception:
+            log.exception("Rendu JSK de poses interrompu")
         finally:
             self._close_writer()
             if self._thread is threading.current_thread():

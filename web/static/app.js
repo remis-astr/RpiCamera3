@@ -624,6 +624,8 @@ function pickFile(opts) {
   Picker.path = (last && last.path) || "";
   $("picker-title").textContent = opts.title;
   $("picker-dir").hidden = !opts.dirs;
+  $("picker-pc-dir").hidden = !opts.dirs;
+  $("picker-pc-in").accept = opts.exts.join(",");
   $("picker").hidden = false;
   pickerRoots().then(() => pickerLoad(Picker.root, Picker.path));
   return new Promise((res) => { Picker.resolve = res; });
@@ -672,12 +674,65 @@ $("picker-list").addEventListener("click", (e) => {
 });
 $("picker-root").addEventListener("change", () => pickerLoad($("picker-root").value, ""));
 $("picker-up").addEventListener("click", () => { if (Picker.here && Picker.here.parent !== null) pickerLoad(Picker.root, Picker.here.parent); });
-$("picker-close").addEventListener("click", () => pickerDone(null));
-$("picker").addEventListener("click", (e) => { if (e.target.id === "picker") pickerDone(null); });
+$("picker-close").addEventListener("click", () => { if (!pcUploading) pickerDone(null); });
+$("picker").addEventListener("click", (e) => { if (e.target.id === "picker" && !pcUploading) pickerDone(null); });
 $("picker-dir").addEventListener("click", () => {
   const d = Picker.here;
   pickerDone({ ref: d.ref, name: (d.path.split("/").pop() || d.label) + "/", dir: true, count: d.count });
 });
+// « Ce PC » : le Pi ne voit pas le disque de l'ordinateur du navigateur ;
+// les fichiers choisis y sont envoyés (stockage/imports/<dossier>/), un par
+// requête, puis choisis comme s'ils venaient du Pi. Un fichier déjà importé
+// (même nom, même taille) n'est pas renvoyé.
+let pcUploading = false;
+function pcSend(file, dir, onProgress) {
+  return new Promise((res) => {
+    const x = new XMLHttpRequest();
+    x.open("POST", `/api/files/upload?name=${encodeURIComponent(file.name)}&dir=${encodeURIComponent(dir)}`);
+    x.upload.onprogress = (e) => onProgress(e.loaded);
+    x.onload = () => { try { res(JSON.parse(x.responseText)); } catch (e) { res({ error: "réponse invalide" }); } };
+    x.onerror = () => res({ error: "connexion perdue" });
+    x.send(file);
+  });
+}
+async function pcImport(fileList, asDir) {
+  const exts = Picker.opts.exts;
+  // Dossier : ses fichiers directs seulement (pas ceux des sous-dossiers)
+  const files = [...fileList].filter((f) => exts.includes(f.name.slice(f.name.lastIndexOf(".")).toLowerCase()) &&
+                                            (!asDir || f.webkitRelativePath.split("/").length === 2))
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  if (!files.length) { $("picker-info").textContent = `⚠ aucun fichier ${exts.join(" / ")} choisi`; return; }
+  // Sous-dossier d'imports/ : nom du dossier, sinon du (premier) fichier. Jamais
+  // imports/ lui-même : une pose seule y rejouerait toutes les autres.
+  const dir = asDir ? (files[0].webkitRelativePath.split("/")[0] || "dossier")
+    : files[0].name.replace(/\.[^.]+$/, "");
+  const total = files.reduce((n, f) => n + f.size, 0);
+  let done = 0, ref = null;
+  pcUploading = true;
+  ["picker-pc", "picker-pc-dir"].forEach((id) => { $(id).disabled = true; });
+  try {
+    for (const [i, f] of files.entries()) {
+      const r = await pcSend(f, dir, (n) => {
+        $("picker-info").textContent = `Envoi vers le Pi : fichier ${i + 1}/${files.length} — ` +
+          `${Math.round((done + n) / 1e6)} / ${Math.round(total / 1e6)} Mo (${Math.round((done + n) / total * 100)} %)`;
+      });
+      if (r.error) { $("picker-info").textContent = `⚠ ${f.name} : ${r.error}`; return; }
+      done += f.size; ref = r.ref;
+    }
+  } finally {
+    pcUploading = false;
+    ["picker-pc", "picker-pc-dir"].forEach((id) => { $(id).disabled = false; });
+  }
+  if (files.length === 1 && !asDir) pickerDone({ ref, name: files[0].name, dir: false });
+  else pickerDone({ ref: ref.slice(0, ref.lastIndexOf("/")), name: dir + "/", dir: true, count: files.length });
+}
+$("picker-pc").addEventListener("click", () => $("picker-pc-in").click());
+$("picker-pc-dir").addEventListener("click", () => $("picker-pc-dir-in").click());
+["picker-pc-in", "picker-pc-dir-in"].forEach((id) => $(id).addEventListener("change", (e) => {
+  const fl = e.target.files; pcImport(fl, id === "picker-pc-dir-in").then(() => { e.target.value = ""; });
+}));
+window.addEventListener("beforeunload", (e) => { if (pcUploading) e.preventDefault(); });
+
 // Bouton « Parcourir » d'un mode : mémorise le choix dans `state.ref`
 function wireBrowse(prefix, opts) {
   const state = { ref: null, name: null };
@@ -1130,9 +1185,11 @@ $("jsk-stop").addEventListener("click", () => jskPost("stop"));
 // Réglages à chaud pendant le live (sans redémarrer)
 ["jsk-acc","jsk-ema-on","jsk-ea","jsk-lv","jsk-bg","jsk-dn","jsk-sc","jsk-ds","jsk-col","jsk-stamp","jsk-sky-mp4", ...JSK_COLOR].forEach((id) =>
   $(id).addEventListener("change", () => jskPost("config", jskParams())));
-const jskPick = wireBrowse("jsk", { title: "Vidéo SER à rendre (JSK)", exts: [".ser"] });
+// Rendu : vidéo SER, ou série de poses FITS/DNG (dossier, ou une pose : toute sa série)
+const jskPick = wireBrowse("jsk", { title: "Vidéo SER ou série de poses FITS/DNG à rendre (JSK)",
+                                    exts: [".ser", ".fits", ".fit", ".dng"], dirs: true });
 $("jsk-replay").addEventListener("click", () => {
-  if (!jskPick.ref) { $("jsk-status").textContent = "Choisir un SER (Parcourir…)"; return; }
+  if (!jskPick.ref) { $("jsk-status").textContent = "Choisir un SER ou une série de poses (Parcourir…)"; return; }
   jskPost("replay", { rel: jskPick.ref, ...jskParams() });
 });
 async function jskRefresh() {
@@ -1141,9 +1198,9 @@ async function jskRefresh() {
     const s = await api("/api/jsk/status");
     jskState = s;
     const p = s.progress || {};
-    const what = !s.mode ? "arrêté" : s.mode === "replay" ? "⏺ rendu SER" : s.recording ? "⏺ live, enregistrement" : "▶ aperçu (sans enregistrement)";
+    const what = !s.mode ? "arrêté" : s.mode === "replay" ? "⏺ rendu" : s.recording ? "⏺ live, enregistrement" : "▶ aperçu (sans enregistrement)";
     $("jsk-status").textContent = `${what} — ${p.frames || 0}` +
-      (p.total ? "/" + p.total : "") + ` frames` + (p.written ? `, ${p.written} écrites` : "") + (p.dropped ? ` (${p.dropped} sautées : encodeur occupé)` : "") +
+      (p.total ? "/" + p.total : "") + ` frames` + (p.written ? `, ${p.written} écrites` : "") + (p.unreadable ? `, ${p.unreadable} illisibles sautées` : "") + (p.dropped ? ` (${p.dropped} sautées : encodeur occupé)` : "") +
       (p.ms != null ? ` · ${p.ms} ms/image` : "") +
       (s.recording || s.mode === "replay" ? ({ on: " · ✦ ciel dans le MP4", unsolved: " · ⚠ ciel non résolu : pas de constellations (✦ Résoudre)",
         size: " · ⚠ ciel résolu dans un autre mode capteur : pas de constellations" }[s.sky_mp4] || "") : "") +

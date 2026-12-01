@@ -103,3 +103,49 @@ async def list_dir(request: Request, root: str = "storage", path: str = "",
         "ref": f"{root}:{here}",
         "count": len(files), "dirs": dirs, "files": files[:500],
     })
+
+
+# ── Envoi depuis le PC du navigateur (« Ce PC ») ─────────────────────────
+# Le Pi ne voit pas le disque du PC : le navigateur envoie les fichiers
+# choisis, copiés dans <stockage>/imports/<dossier>/ puis rejoués de là.
+# Corps brut (un fichier par requête, en flux : un SER de plusieurs Go ne
+# passe pas en mémoire), pas de multipart (python-multipart absent).
+_UPLOAD_EXTS = {".ser", ".fits", ".fit", ".dng", ".png", ".jpg", ".jpeg", ".tif", ".tiff"}
+_KEEP_FREE = 2 * 1024**3   # marge laissée libre sur le SSD
+
+
+def _clean(name: str) -> str:
+    import re
+    return re.sub(r"[^\w.\- ]", "_", Path(name).name).strip(" .")[:120]
+
+
+@router.post("/upload")
+async def upload(request: Request, name: str, dir: str = "") -> JSONResponse:
+    import shutil
+    fname = _clean(name)
+    if not fname or Path(fname).suffix.lower() not in _UPLOAD_EXTS:
+        return JSONResponse({"error": f"type de fichier refusé : {name}"}, status_code=400)
+    base = Path(request.app.state.storage.base) / "imports"
+    sub = _clean(dir)
+    dest_dir = base / sub if sub else base
+    dest = dest_dir / fname
+    size = int(request.headers.get("content-length") or 0)
+    rel = str(dest.relative_to(Path(request.app.state.storage.base)))
+    # Déjà importé (même nom, même taille) : pas de nouvel envoi
+    if dest.exists() and size and dest.stat().st_size == size:
+        return JSONResponse({"ref": f"storage:{rel}", "skipped": True})
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    if size and shutil.disk_usage(dest_dir).free - size < _KEEP_FREE:
+        return JSONResponse({"error": "espace insuffisant sur le Pi"}, status_code=507)
+    part = dest.with_name(dest.name + ".part")
+    try:
+        with open(part, "wb") as f:
+            async for chunk in request.stream():
+                f.write(chunk)
+        if size and part.stat().st_size != size:
+            raise OSError("envoi incomplet")
+        part.replace(dest)
+    except Exception as exc:
+        part.unlink(missing_ok=True)
+        return JSONResponse({"error": f"envoi interrompu : {exc}"}, status_code=500)
+    return JSONResponse({"ref": f"storage:{rel}"})
