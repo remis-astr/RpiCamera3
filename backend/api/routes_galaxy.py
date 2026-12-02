@@ -77,8 +77,13 @@ class CameraBody(BaseModel):
     star_sigma: float = Field(5.0, ge=2.0, le=20.0)
 
 
+class CameraStartBody(CameraBody):
+    save_raw: bool = False          # poses brutes en FITS dans poses/<objet>_<date>/
+    object_name: str = Field("", max_length=80)
+
+
 @router.post("/camera/start")
-async def camera_start(body: CameraBody, request: Request) -> JSONResponse:
+async def camera_start(body: CameraStartBody, request: Request) -> JSONResponse:
     """Empilement propre à Galaxy, indépendant de l'onglet Live Stack."""
     app = request.app
     ctrl = _controller(request)
@@ -97,7 +102,7 @@ async def camera_start(body: CameraBody, request: Request) -> JSONResponse:
     pause_preview(app)
     await asyncio.to_thread(app.state.camera.set_raw_only, "galaxy", True)   # aperçu de l'empilement à la place
     try:
-        ctrl.start_camera(app.state.camera, cfg, body.engine)
+        ctrl.start_camera(app.state.camera, cfg, body.engine, body.save_raw, body.object_name)
     except Exception as exc:
         await asyncio.to_thread(app.state.camera.set_raw_only, "galaxy", False)
         resume_preview(app)

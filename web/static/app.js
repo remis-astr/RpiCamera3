@@ -566,9 +566,12 @@ setInterval(refreshRecStatus, 2000);
 refreshSerEstimate(); setInterval(refreshSerEstimate, 5000);
 
 // ── Galerie ─────────────────────────────────────────────────────────────
-$("gallery-cat").addEventListener("change", loadGallery);
+$("gallery-cat").addEventListener("change", () => { galleryPoses = null; loadGallery(); });
+// Poses brutes : une carte par séquence ; « Voir » ouvre ses poses
+let galleryPoses = null;   // rel de la séquence ouverte, ou null
 async function loadGallery() {
   const cat = $("gallery-cat").value;
+  if (cat === "poses") return loadPoseSessions();
   try {
     const [d, disk] = await Promise.all([api("/api/gallery/list/" + cat), api("/api/gallery/disk")]);
     $("disk-usage").textContent = `${disk.free_gb} Go libres / ${disk.total_gb} Go (${disk.used_pct}%)`;
@@ -589,16 +592,63 @@ async function loadGallery() {
   } catch (e) { $("gallery-grid").innerHTML = "<p style='color:var(--dim)'>Galerie indisponible</p>"; }
 }
 
+function showDisk(disk) { $("disk-usage").textContent = `${disk.free_gb} Go libres / ${disk.total_gb} Go (${disk.used_pct}%)`; }
+async function loadPoseSessions() {
+  const grid = $("gallery-grid");
+  try {
+    api("/api/gallery/disk").then(showDisk).catch(() => {});
+    if (galleryPoses) return loadPoseFiles(galleryPoses);
+    const d = await api("/api/gallery/poses");
+    grid.innerHTML = "";
+    if (!d.sessions.length) { grid.innerHTML = "<p style='color:var(--dim)'>Aucune séquence (case « Enregistrer les poses brutes » de Live Stack ou Galaxy)</p>"; return; }
+    for (const ss of d.sessions) {
+      const el = document.createElement("div");
+      el.className = "gitem gseq";
+      const zip = "/api/gallery/poses/zip?rel=" + encodeURIComponent(ss.rel);
+      el.innerHTML = `<div class="gseq-head">📁 ${ss.name}</div><div class="meta">${ss.frames} poses · ${ss.size_mb} Mo` +
+        (ss.recording ? " · <b>enregistrement en cours</b>" : "") +
+        `<button class="gdel gopen">Voir les poses</button>` +
+        `<a class="gdel" href="${zip}" download="${ss.name}.zip">Télécharger (.zip)</a>` +
+        (ss.recording ? "" : `<button class="gdel gkill" title="Supprimer toute la séquence">Supprimer la séquence</button>`) + `</div>`;
+      el.querySelector(".gopen").addEventListener("click", () => { galleryPoses = ss.rel; loadPoseFiles(ss.rel); });
+      el.querySelector(".gkill")?.addEventListener("click", (e) =>
+        galleryDelete(e.currentTarget, ss, el, "/api/gallery/poses?rel=", "Supprimer la séquence"));
+      grid.appendChild(el);
+    }
+  } catch (e) { grid.innerHTML = "<p style='color:var(--dim)'>Galerie indisponible</p>"; }
+}
+async function loadPoseFiles(rel) {
+  const grid = $("gallery-grid");
+  const d = await api("/api/gallery/poses/files?rel=" + encodeURIComponent(rel));
+  grid.innerHTML = "";
+  const back = document.createElement("div");
+  back.className = "gseq-back";
+  back.innerHTML = `<button class="btn">← Séquences</button> <span>${rel.split("/").pop()} — ${(d.items || []).length} poses</span>`;
+  back.querySelector("button").addEventListener("click", () => { galleryPoses = null; loadPoseSessions(); });
+  grid.appendChild(back);
+  if (d.error) { galleryPoses = null; return loadPoseSessions(); }
+  for (const it of d.items) {
+    const fileUrl = "/api/gallery/file?rel=" + encodeURIComponent(it.rel);
+    const el = document.createElement("div");
+    el.className = "gitem";
+    el.innerHTML = `<div class="meta" style="aspect-ratio:4/3;display:flex;align-items:center;justify-content:center">FITS</div>` +
+      `<div class="meta"><a href="${fileUrl}" download="${it.name}">${it.name}</a><br>${it.size_mb} Mo` +
+      `<button class="gdel" title="Supprimer cette pose">Supprimer</button></div>`;
+    el.querySelector(".gdel").addEventListener("click", (e) => galleryDelete(e.currentTarget, it, el));
+    grid.appendChild(el);
+  }
+}
+
 // Suppression en deux appuis (pas de boîte de dialogue, kiosk tactile) :
 // le premier arme le bouton 3 s, le second supprime.
-async function galleryDelete(btn, it, el) {
+async function galleryDelete(btn, it, el, url = "/api/gallery/file?rel=", label = "Supprimer") {
   if (!btn.classList.contains("armed")) {
     btn.classList.add("armed"); btn.textContent = "Confirmer ?";
-    setTimeout(() => { btn.classList.remove("armed"); btn.textContent = "Supprimer"; }, 3000);
+    setTimeout(() => { btn.classList.remove("armed"); btn.textContent = label; }, 3000);
     return;
   }
   btn.disabled = true;
-  const r = await fetch("/api/gallery/file?rel=" + encodeURIComponent(it.rel), { method: "DELETE" });
+  const r = await fetch(url + encodeURIComponent(it.rel), { method: "DELETE" });
   if (r.ok) {
     el.remove();
     api("/api/gallery/disk").then((d) => { $("disk-usage").textContent = `${d.free_gb} Go libres / ${d.total_gb} Go (${d.used_pct}%)`; }).catch(() => {});
@@ -980,7 +1030,26 @@ async function livePost(path, body) {
   $("ls-status").textContent = r.error ? "⚠ " + r.error : JSON.stringify(r);
   return r;
 }
-$("ls-live").addEventListener("click", () => livePost("live", liveParams()));
+// Poses brutes (Live Stack, Galaxy) : case propre à chaque mode, nom d'objet
+// commun, pré-rempli par le dernier objet choisi dans le catalogue GoTo
+function rawPoses(px, mode) {
+  const chk = $(px + "-raw"), obj = $(px + "-obj");
+  chk.checked = localStorage.getItem(mode + ".saveRaw") === "1";
+  obj.value = localStorage.getItem("raw.object") ?? localStorage.getItem("goto.object") ?? "";
+  const vis = () => { obj.hidden = !chk.checked; };
+  chk.addEventListener("change", () => { localStorage.setItem(mode + ".saveRaw", chk.checked ? "1" : "0"); vis(); });
+  obj.addEventListener("input", () => {
+    localStorage.setItem("raw.object", obj.value.trim());
+    document.querySelectorAll(".raw-obj").forEach((o) => { if (o !== obj) o.value = obj.value; });
+  });
+  document.addEventListener("goto-object", (e) => { obj.value = e.detail; localStorage.setItem("raw.object", e.detail); });
+  vis();
+  return () => ({ save_raw: chk.checked, object_name: chk.checked ? obj.value.trim() : "" });
+}
+// Statut des poses brutes : « 12 poses brutes → poses/M31_… »
+const rawText = (raw) => !raw ? "" : ` · ${raw.saved} poses brutes → ${raw.dir}` + (raw.error ? ` ⚠ ${raw.error}` : "");
+const lsRaw = rawPoses("ls", "live");
+$("ls-live").addEventListener("click", () => livePost("live", { ...liveParams(), ...lsRaw() }));
 $("ls-stop").addEventListener("click", () => livePost("stop"));
 $("ls-save-png").addEventListener("click", () => livePost("save", { formats: ["png"] }));
 $("ls-save-fits").addEventListener("click", () => livePost("save", { formats: ["fits"] }));
@@ -1072,7 +1141,8 @@ async function liveRefresh() {
     $("ls-status").textContent = `${s.mode || "arrêté"} — ${p.seen || 0}` +
       (p.total ? "/" + p.total : "") + ` vues, ${p.stacked || 0} empilées, ${p.rejected || 0} rejetées` +
       (p.unreadable ? ` · ⚠ ${p.unreadable} poses illisibles sautées (fichier abîmé ou support défaillant)` : "") +
-      (s.engine === "multicam" && rep ? ` · ${rep.stars ?? "?"} étoiles, HFR ${rep.hfr != null ? rep.hfr.toFixed(1) : "?"} px, ${rep.hotPixels ?? 0} pixels chauds` : "");
+      (s.engine === "multicam" && rep ? ` · ${rep.stars ?? "?"} étoiles, HFR ${rep.hfr != null ? rep.hfr.toFixed(1) : "?"} px, ${rep.hotPixels ?? 0} pixels chauds` : "") +
+      rawText(s.raw);
     if (p.stacked > 0) $("livestk-stack").src = "/api/live/stack.jpg?t=" + Date.now();
   } catch (e) {}
 }
@@ -1280,7 +1350,8 @@ async function gxStartStack(path, extra) {
   gxStartError = r.error || (r.detail ? "réglage refusé" : "");
   if (!gxStartError) { $("gx-image").removeAttribute("src"); gxLastPasses = -1; }
 }
-$("gx-start").addEventListener("click", () => gxStartStack("camera/start"));
+const gxRaw = rawPoses("gx", "galaxy");
+$("gx-start").addEventListener("click", () => gxStartStack("camera/start", gxRaw()));
 // Rejeu : dossier de poses DNG/FITS (ou une pose : tout son dossier) ou SER
 const gxrPick = wireBrowse("gxr", { title: "Vidéo SER ou dossier de poses FITS/DNG (Galaxy)",
                                     exts: [".ser", ".fits", ".fit", ".dng"], dirs: true });
@@ -1335,7 +1406,7 @@ async function galaxyRefresh() {
       const on = run === "live" || run === "replay";
       txt += ` · ${on ? (run === "replay" ? "rejeu en cours" : "empilement en cours") : run ? "arrêt en cours" : "arrêté"}` +
              ` — ${p.seen}${p.total ? "/" + p.total : ""} vues, ${p.stacked} empilées, ${p.rejected} rejetées` +
-             (p.unreadable ? ` · ⚠ ${p.unreadable} poses illisibles sautées` : "");
+             (p.unreadable ? ` · ⚠ ${p.unreadable} poses illisibles sautées` : "") + rawText(s.stack.raw);
       const rep = s.stack.report;
       if (s.stack.engine === "multicam" && rep)
         txt += ` · ${rep.stars ?? "?"} étoiles, HFR ${rep.hfr != null ? rep.hfr.toFixed(1) : "?"} px, ${rep.hotPixels ?? 0} pixels chauds`;

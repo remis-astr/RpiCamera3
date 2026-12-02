@@ -298,11 +298,23 @@ const fmtRa = h => { const t = Math.round(h * 3600) % 86400; return `${String(Ma
 const fmtDec = d => { const t = Math.round(Math.abs(d) * 3600); return `${d < 0 ? '-' : '+'}${String(Math.floor(t / 3600)).padStart(2, '0')}:${String(Math.floor(t / 60) % 60).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`; };
 
 let picked = null, pickError = null;
+// Nom court de l'objet choisi (« M57 », « NGC7662 », sinon « Lune », « Sirius ») :
+// repris par Live Stack / Galaxy pour nommer le dossier des poses brutes.
+function shortName(o) {
+  const d = (o.desig || '').split('·')[0].trim();
+  return /^[A-Za-z]/.test(d) ? d.replace(/\s+/g, '') : o.name;
+}
+function announce(o) {
+  const name = o ? shortName(o) : '';
+  try { localStorage.setItem('goto.object', name); } catch {}
+  document.dispatchEvent(new CustomEvent('goto-object', { detail: name }));
+}
 function pick(o) {
   // position recalculée au moment du choix : coordonnées JNow de l'instant
   const now = position(o);
   picked = o;
   pickError = now ? sunGuard(now) : 'Éphémérides expirées.';
+  announce(pickError ? null : o);
   els.ra.value = pickError ? '' : fmtRa(now.ra_h);
   els.dec.value = pickError ? '' : fmtDec(now.dec_deg);
   showPick();
@@ -449,7 +461,7 @@ export function initGotoCatalog() {
   ov.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
   document.getElementById('btn-catalog').onclick = async () => { open(); await load(); render(); };
   // saisie manuelle : l'objet choisi ne correspond plus aux coordonnées
-  for (const inp of [els.ra, els.dec]) inp.addEventListener('input', () => { picked = null; showPick(); });
+  for (const inp of [els.ra, els.dec]) inp.addEventListener('input', () => { if (picked) announce(null); picked = null; showPick(); });
 
   const setSite = s => {
     const lat = s && parseLatitude(s.latitude);

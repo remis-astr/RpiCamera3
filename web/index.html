@@ -214,6 +214,7 @@
         <option value="live">Stacks Live</option>
         <option value="galaxy">Galaxy</option>
         <option value="jsk">JSK</option>
+        <option value="poses">Poses brutes</option>
       </select>
       <span id="disk-usage"></span>
     </div>
@@ -324,6 +325,8 @@
           <button class="btn" id="ls-live">▶ Caméra</button>
           <button class="btn stop" id="ls-stop">■ Stop</button>
         </div>
+        <label title="Chaque pose RAW de la caméra est aussi écrite en FITS (avant tout traitement, empilée ou rejetée) dans poses/&lt;objet&gt;_&lt;date&gt;/ du stockage, rejouable ensuite. ~17 Mo par pose en pleine résolution"><input type="checkbox" id="ls-raw"> Enregistrer les poses brutes (FITS)</label>
+        <input id="ls-obj" class="gd-in raw-obj" type="text" maxlength="40" placeholder="Objet (ex. M31), repris du GoTo" aria-label="Nom de l'objet pour le dossier des poses brutes">
         <div class="pick"><button class="btn" id="ls-browse">📂 Parcourir…</button><span class="pick-name" id="ls-picked">aucun rejeu choisi</span></div>
         <button class="btn" id="ls-replay" title="Dossier de poses DNG/FITS (ou une pose : tout son dossier) ou vidéo SER">▶ Rejouer</button>
       </fieldset>
@@ -460,6 +463,8 @@
           <button class="btn" id="gx-start">▶ Caméra</button>
           <button class="btn stop" id="gx-stop">■ Stop</button>
         </div>
+        <label title="Chaque pose RAW de la caméra est aussi écrite en FITS (avant tout traitement, empilée ou rejetée) dans poses/&lt;objet&gt;_&lt;date&gt;/ du stockage, rejouable ensuite. ~17 Mo par pose en pleine résolution"><input type="checkbox" id="gx-raw"> Enregistrer les poses brutes (FITS)</label>
+        <input id="gx-obj" class="gd-in raw-obj" type="text" maxlength="40" placeholder="Objet (ex. M31), repris du GoTo" aria-label="Nom de l'objet pour le dossier des poses brutes">
         <div class="pick"><button class="btn" id="gxr-browse">📂 Parcourir…</button><span class="pick-name" id="gxr-picked">aucun rejeu choisi</span></div>
         <button class="btn" id="gx-replay" title="Dossier de poses DNG/FITS (ou une pose : tout son dossier) ou vidéo SER, empilés avec les réglages ci-dessous">▶ Rejouer</button>
         <label style="margin-top:.6rem">Image de la galerie (filtre seul, sans empilement)</label>

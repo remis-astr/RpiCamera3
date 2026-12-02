@@ -34,6 +34,11 @@ class StartBody(BaseModel):
     star_sigma: float = Field(5.0, ge=2.0, le=20.0)  # seuil de détection (σ au-dessus du fond)
 
 
+class LiveBody(StartBody):
+    save_raw: bool = False          # poses brutes en FITS dans poses/<objet>_<date>/
+    object_name: str = Field("", max_length=80)
+
+
 class ReplayBody(StartBody):
     rel: str
     bl_scale: float = 1.0
@@ -49,7 +54,7 @@ def _apply(ctrl: LiveStackController, body: StartBody) -> None:
 
 
 @router.post("/live")
-async def start_live(body: StartBody, request: Request) -> JSONResponse:
+async def start_live(body: LiveBody, request: Request) -> JSONResponse:
     ctrl = _controller(request)
     if ctrl.mode:
         return JSONResponse({"error": "déjà actif"}, status_code=409)
@@ -59,7 +64,7 @@ async def start_live(body: StartBody, request: Request) -> JSONResponse:
     camera = request.app.state.camera
     await asyncio.to_thread(camera.set_raw_only, "live", True)   # aperçu du stack à la place
     try:
-        ctrl.start_live(camera)
+        ctrl.start_live(camera, save_raw=body.save_raw, object_name=body.object_name)
     except Exception:
         await asyncio.to_thread(camera.set_raw_only, "live", False)
         resume_preview(request.app)

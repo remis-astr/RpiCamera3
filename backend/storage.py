@@ -16,6 +16,8 @@ Arborescence (base configurable, défaut ~/rpicamera3, sur NVMe) :
       stacks/galaxy/<date>/    galaxy_<stamp>.png  (filtre structure appliqué)
       timelapse/<session_id>/  (dossier de session, voir timelapse.py)
       allsky/<session_id>/
+      poses/<objet>_<date>/    poses brutes FITS d'un empilement caméra
+                               Live/Galaxy (voir capture/raw_poses.py)
 
 Sous-dossiers datés pour photos/vidéos/stacks (une nuit = un dossier) ;
 dossiers par session pour timelapse/allsky.
@@ -35,6 +37,7 @@ _CATEGORIES = {
     "live": ("stacks/live", {".png", ".fits"}),
     "galaxy": ("stacks/galaxy", {".png", ".fits"}),
     "jsk": ("stacks/jsk", {".png", ".fits"}),
+    "poses": ("poses", {".fits"}),   # listées par séquence (list_pose_sessions)
 }
 
 
@@ -113,6 +116,31 @@ class Storage:
                 "mtime": d.stat().st_mtime,
             })
         return out
+
+    def list_pose_sessions(self, limit: int = 200) -> list[dict]:
+        """Séquences de poses brutes (dossiers de poses/), plus récentes d'abord."""
+        root = self.base / "poses"
+        if not root.exists():
+            return []
+        dirs = sorted((d for d in root.iterdir() if d.is_dir()), key=lambda d: d.stat().st_mtime, reverse=True)
+        out = []
+        for d in dirs[:limit]:
+            files = [f for f in d.iterdir() if f.is_file() and f.suffix.lower() == ".fits"]
+            out.append({
+                "name": d.name,
+                "rel": str(d.relative_to(self.base)),
+                "frames": len(files),
+                "size_mb": round(sum(f.stat().st_size for f in files) / 1_000_000, 1),
+                "mtime": d.stat().st_mtime,
+            })
+        return out
+
+    def pose_session_dir(self, rel: str) -> Path | None:
+        """Dossier d'une séquence de poses/ (un seul niveau sous poses/), ou None."""
+        p = self.resolve(rel)
+        if p is None or not p.is_dir() or p.parent != (self.base / "poses").resolve():
+            return None
+        return p
 
     def is_gallery_file(self, path: Path) -> bool:
         """Vrai si `path` est un fichier qu'une catégorie de la galerie

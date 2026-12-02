@@ -133,6 +133,8 @@ class LiveStackController:
         self._fusion_lut: np.ndarray | None = None
         self._src_black16 = 0.0   # noir de la source en cours, échelle 16 bits
         self._src_shift = 0       # décalage source → échelle 16 bits
+        # Poses brutes de la caméra enregistrées en FITS (option du départ caméra)
+        self.raw_rec = None
 
     def set_frame_fusion(self, levels: int | None, weights=()) -> None:
         """Active (≥ 2 niveaux) ou coupe la fusion par image. Elle vaut pour
@@ -175,7 +177,10 @@ class LiveStackController:
             self.engine = LiveStackEngine(self.config, bl_scale=self.bl_scale)
 
     # ── Live ─────────────────────────────────────────────────────────────
-    def start_live(self, camera) -> None:
+    def start_live(self, camera, save_raw: bool = False, object_name: str = "",
+                   raw_mode: str = "live") -> None:
+        """save_raw : chaque pose RAW reçue est aussi écrite en FITS dans
+        poses/<objet>_<date>/ (voir capture/raw_poses.py)."""
         if self.mode:
             raise RuntimeError("Live Stack déjà actif")
         if self.engine_name == "multicam":
@@ -183,6 +188,9 @@ class LiveStackController:
                             black16=float(camera.profile.black_level))
         self._reset()
         self._src_black16, self._src_shift = float(camera.profile.black_level or 0), 0
+        if save_raw:
+            from backend.capture.raw_poses import RawPoseRecorder
+            self.raw_rec = RawPoseRecorder(self.storage.base, raw_mode, object_name, camera.profile)
         self.mode = "live"
         self._thread = threading.Thread(target=self._live_loop, args=(camera,),
                                         daemon=True, name="live-stack")
@@ -190,14 +198,19 @@ class LiveStackController:
 
     def _live_loop(self, camera) -> None:
         stop = self._stop   # signal propre à CETTE exécution (voir _reset)
+        rec = self.raw_rec
         try:
             while not stop.is_set():
-                arr, _meta = camera.capture_raw_array()
+                arr, meta = camera.capture_raw_array()
+                if rec is not None:
+                    rec.add(arr, meta)   # brute, avant fusion
                 state = self.engine.add_frame(self._fuse(arr))
                 self._update(state)
         except Exception:
             log.exception("Boucle Live Stack interrompue")
         finally:
+            if rec is not None:
+                rec.close()   # poses en attente écrites ; l'état reste affiché
             if self._thread is threading.current_thread():
                 self.mode = None
 
@@ -334,8 +347,10 @@ class LiveStackController:
         return out
 
     def status(self) -> dict:
+        rec = self.raw_rec
         return {"mode": self.mode, "active": self.mode is not None,
                 "progress": dict(self.progress),
+                "raw": None if rec is None else rec.status(self.storage.base),
                 "accepted": self.engine.accepted, "rejected": self.engine.rejected,
                 "engine": self.engine_name,
                 "report": getattr(self.engine, "last_report", None),
@@ -360,6 +375,7 @@ class LiveStackController:
 
     def _reset(self) -> None:
         self._stop = threading.Event()
+        self.raw_rec = None
         self.engine.reset()
         self.color.reset()
         self.last_jpeg = None

@@ -469,3 +469,7 @@ label[hidden] { display: none !important; }
 .rec-group { border-top: 1px solid #333; padding-top: 0.4rem; margin-top: 0.4rem; }
 .rec-group:first-of-type { border-top: none; margin-top: 0; padding-top: 0; }
 .rec-group > strong { display: block; font-size: 0.85rem; margin-bottom: 0.3rem; }
+.raw-obj { margin: 0.2rem 0 0.5rem; }
+.gseq-head { padding: 0.5rem 0.3rem 0.1rem; color: var(--fg); font-size: 0.8rem; word-break: break-all; }
+.gitem a.gdel { text-align: center; color: var(--accent); box-sizing: border-box; }
+.gseq-back { grid-column: 1 / -1; display: flex; align-items: center; gap: 0.6rem; font-size: 0.8rem; color: var(--dim); }

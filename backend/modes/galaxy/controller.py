@@ -184,9 +184,10 @@ class GalaxyController:
             self._stack_key = None
         self._push_fusion()
 
-    def start_camera(self, camera, config, engine: str = "rpicamera3") -> None:
+    def start_camera(self, camera, config, engine: str = "rpicamera3",
+                     save_raw: bool = False, object_name: str = "") -> None:
         self._prepare_stack("camera", "Caméra", config, engine)
-        self.stack.start_live(camera)
+        self.stack.start_live(camera, save_raw=save_raw, object_name=object_name, raw_mode="galaxy")
         self._ensure_thread()
         self._wake.set()
 
@@ -360,6 +361,8 @@ class GalaxyController:
                 "size": None if base is None else [base.shape[1], base.shape[0]],
                 "stack": {"mode": self.stack.mode, "progress": dict(self.stack.progress),
                           "engine": self.stack.engine_name,
+                          "raw": None if self.stack.raw_rec is None else
+                          self.stack.raw_rec.status(self.storage.base),
                           "report": getattr(self.stack.engine, "last_report", None)},
                 "stretch": self.stack.stretch.as_dict(),
                 "color": self.stack.color.as_dict(),
