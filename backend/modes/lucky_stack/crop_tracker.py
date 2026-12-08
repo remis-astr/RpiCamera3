@@ -18,6 +18,7 @@ Pas de suivi en cible « surface » (Lune, Soleil : pas de disque) ; en
 from __future__ import annotations
 
 import logging
+import threading
 import time
 
 import cv2
@@ -71,25 +72,74 @@ class CropTracker:
         self._t_whole = -1e9          # dernier disque entier vu
         self._streak = 0
         self._skip = 0
+        # Appelable depuis plusieurs fils (présélection de /ws/raw : jusqu'à
+        # 3 images en calcul) : un seul mesure à la fois, les autres passent.
+        self._busy = threading.Lock()
+        self._skip_lock = threading.Lock()
+        self._move_ns = (0, 0)        # écritures du dernier déplacement (monotonic ns)
 
     def set_enabled(self, on: bool) -> None:
         self.enabled = bool(on)
         self._streak = 0
         self.state = "en attente" if on else "arrêté"
 
-    def on_frame(self, raw: np.ndarray) -> bool:
-        """À appeler pour chaque image RAW du live, avant de l'ingérer :
-        False = image à écarter (juste après un déplacement)."""
-        if self._skip:
-            self._skip -= 1
-            self.skipped += 1
+    def _frame_ns(self) -> float:
+        """Durée de trame (ns) : la pose, ou la cadence maximale du mode si
+        elle est plus lente."""
+        cam = self.camera
+        fps = cam.frame_rate_max(cam.current_raw_mode) or 0
+        return max(cam.exposure_us * 1e3, 1e9 / fps if fps else 0.0)
+
+    def in_move(self, ts_ns: int, count: bool = True) -> bool:
+        """L'image d'horodatage `ts_ns` (SensorTimestamp, horloge monotone)
+        a-t-elle pu être prise pendant le dernier déplacement ? De une trame
+        avant la 1re écriture à deux trames après la dernière."""
+        t0, t1 = self._move_ns
+        if not t1:
             return False
+        f = self._frame_ns()
+        if t0 - f <= ts_ns <= t1 + 2 * f:
+            if count:
+                with self._skip_lock:
+                    self.skipped += 1
+            return True
+        return False
+
+    def on_frame(self, raw: np.ndarray, ts_ns: int | None = None) -> bool:
+        """À appeler pour chaque image RAW du live, avant de l'utiliser :
+        False = image à écarter (prise pendant un déplacement).
+
+        `ts_ns` (SensorTimestamp, horloge monotone) : images traitées dans
+        le désordre (plusieurs fils) — on écarte celles qui commencent entre
+        une trame avant la 1re écriture et deux trames après la dernière.
+        Sans horodatage : les SKIP_AFTER_MOVE images suivantes."""
+        if ts_ns:
+            if self.in_move(ts_ns):
+                return False
+        else:
+            with self._skip_lock:
+                if self._skip:
+                    self._skip -= 1
+                    self.skipped += 1
+                    return False
+        self.measure(raw)
+        return True
+
+    def measure(self, raw: np.ndarray) -> None:
+        """Mesure la position du disque et déplace la fenêtre au besoin (au
+        plus tous les MEASURE_S, un seul fil à la fois)."""
         if not self.enabled:
-            return True
+            return
         now = time.monotonic()
-        if now - self._t_measure < MEASURE_S:
-            return True
-        self._t_measure = now
+        if now - self._t_measure < MEASURE_S or not self._busy.acquire(blocking=False):
+            return
+        try:
+            self._t_measure = now
+            self._measure(raw, now)
+        finally:
+            self._busy.release()
+
+    def _measure(self, raw: np.ndarray, now: float) -> bool:
         if self._target() == "surface":
             self.state = "inactif (cible surface)"
             return True
@@ -117,7 +167,9 @@ class CropTracker:
         else:
             self._t_whole = now
             urgent = False
-        dead = max(16.0, 0.08 * min(w, h))
+        # Zone morte : 8 % de la fenêtre, entre 16 et 40 px (une grande zone
+        # laissait la planète s'écarter de ~80 px avant de bouger)
+        dead = min(40.0, max(16.0, 0.08 * min(w, h)))
         if not urgent and abs(ex) <= dead and abs(ey) <= dead:
             self._streak = 0
             self.state = "suit (centré)"
@@ -130,7 +182,10 @@ class CropTracker:
         # La fenêtre va vers le disque : décalage = écart, au pas du driver
         dx, dy = (int(round(e / STEP)) * STEP for e in (ex, ey))
         try:
+            t0 = time.monotonic_ns()
             done = self.camera.move_crop_live(dx, dy)
+            if done != (0, 0):
+                self._move_ns = (t0, time.monotonic_ns())
         except Exception as exc:
             self.state = f"erreur : {exc}"
             log.warning("Suivi Lucky : déplacement refusé (%s)", exc)
@@ -142,7 +197,8 @@ class CropTracker:
             return True
         self.moves += 1
         self._t_move = now
-        self._skip = SKIP_AFTER_MOVE
+        with self._skip_lock:
+            self._skip = SKIP_AFTER_MOVE
         self.state = "suit"
         log.info("Suivi Lucky : fenêtre décalée de %s → %s", done, self.camera.crop_offset)
         return True

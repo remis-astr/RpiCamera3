@@ -27,7 +27,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 import numpy as np
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import Response
+from pydantic import BaseModel
 
 from backend.api.routes_preview import pause_preview, resume_preview
 from backend.multicam import zstd
@@ -166,10 +168,129 @@ def _encode_raw(data: np.ndarray, compression: str, timing: dict) -> bytes:
     return payload
 
 
+# ── Suivi de la planète par la fenêtre capteur (page Lucky Multicam) ─────
+# Même suivi que la vue Lucky de Rpicamera3 (crop_tracker.py), fait ici sur
+# l'image capteur entière avant envoi : la page recentre déjà chaque image
+# sur son barycentre (cible Planète), le déplacement lui est transparent.
+# Les images prises pendant un déplacement ne sont pas envoyées. Activé par
+# la case « Suivre la planète » injectée dans la page Lucky
+# (mc_sensor_zone.js) ; la page Live Stack le coupe à son chargement.
+_tracker = None
+
+
+_track_pool = ThreadPoolExecutor(1, thread_name_prefix="mc-track")
+
+
+class _TrackFeed:
+    """Mesure sur le flux caméra lui-même (callback d'image), pas sur les
+    seules images envoyées : la page en demande parfois peu par seconde (grande
+    zone en 16 bits), ce qui retardait le suivi par rapport à la vue Lucky.
+    Une mesure au plus tous les MEASURE_S, une seule à la fois, et
+    seulement si une page Multicam lit le flux (sinon c'est peut-être la vue
+    Lucky de Rpicamera3, qui a son propre suivi)."""
+
+    def __init__(self, app, t) -> None:
+        self.app, self.t = app, t
+        self._busy = False
+        self._last = 0.0
+
+    def __call__(self, request) -> None:
+        from backend.modes.lucky_stack.crop_tracker import MEASURE_S
+        now = time.monotonic()
+        if (self._busy or not self.t.enabled or now - self._last < MEASURE_S
+                or getattr(self.app.state, "raw_clients", 0) <= 0):
+            return
+        self._busy, self._last = True, now
+        request.acquire()
+        try:
+            _track_pool.submit(self._measure, request)
+        except RuntimeError:
+            request.release()
+            self._busy = False
+
+    def _measure(self, request) -> None:
+        from picamera2 import MappedArray
+        try:
+            cam = self.t.camera
+            mode = cam.current_raw_mode
+            if tuple(request.config["raw"]["size"]) != tuple(mode.size):
+                return   # changement de mode en cours
+            ts = int(request.get_metadata().get("SensorTimestamp", 0))
+            if ts and self.t.in_move(ts, count=False):
+                return   # image prise pendant un déplacement : position incertaine
+            with MappedArray(request, "raw") as m:
+                w, h = mode.delivered_size
+                self.t.measure(m.array.view(np.uint16)[:h, :w])
+        except Exception:
+            log.exception("[ws/raw] suivi : mesure en échec")
+        finally:
+            request.release()
+            self._busy = False
+
+
+_feed: _TrackFeed | None = None
+
+
+def tracker(app):
+    global _tracker, _feed
+    camera = app.state.camera
+    if _tracker is None or _tracker.camera is not camera:
+        from backend.modes.lucky_stack.crop_tracker import CropTracker
+        if _feed is not None and _tracker is not None:
+            _tracker.camera.remove_frame_callback(_feed)
+        _tracker = CropTracker(camera, lambda: "auto")
+        _feed = _TrackFeed(app, _tracker)
+        camera.add_frame_callback(_feed)
+    return _tracker
+
+
+def _tracked(camera, meta) -> bool:
+    """False = image prise pendant un déplacement de la fenêtre (à ne pas
+    envoyer) ; la mesure elle-même se fait dans _TrackFeed."""
+    t = _tracker
+    if t is None or t.camera is not camera:
+        return True
+    ts = int(meta.get("SensorTimestamp", 0))
+    return not (ts and t.in_move(ts))
+
+
+class _TrackBody(BaseModel):
+    enabled: bool
+
+
+@router.post("/api/mc/track")
+async def track_set(body: _TrackBody, request: Request) -> dict:
+    t = tracker(request.app)
+    t.set_enabled(body.enabled)
+    return t.status()
+
+
+@router.get("/api/mc/track")
+async def track_get(request: Request) -> dict:
+    return tracker(request.app).status()
+
+
+@router.get("/api/mc/snapshot.jpg")
+async def snapshot(request: Request) -> Response:
+    """Image ACTUELLE du capteur pour tracer la zone : l'aperçu
+    /preview.mjpeg est figé tant qu'une page Multicam lit le flux."""
+    camera = request.app.state.camera
+    async with _capture_lock:
+        try:
+            jpeg = await asyncio.get_event_loop().run_in_executor(None, camera.capture_preview_jpeg)
+        except Exception as exc:
+            return Response(str(exc), status_code=503)
+    return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
 def _capture_and_encode(camera, roi=None, bit_depth: int = 16, compression: str = "none"):
     """Capture + recadrage ROI + encodage — thread pool, jamais asyncio."""
     t_cap = time.monotonic()
     raw, meta = camera.capture_raw_u16()
+    for _ in range(8):   # images prises pendant un déplacement de la fenêtre : suivantes
+        if _tracked(camera, meta):
+            break
+        raw, meta = camera.capture_raw_u16()
     t_unpack = time.monotonic()
     box = _center_box(raw.shape[1], raw.shape[0], roi)
     data = _extract_raw(raw, box, bit_depth)
@@ -230,6 +351,8 @@ class PreselectStream:
                 box = list(_center_box(w, h, self.roi))
                 box[0] += (mode.size[0] - w) // 2
                 box = tuple(box)
+                if not _tracked(cam, meta):
+                    return
                 score = _sharpness(_green_msb8(raw, box, cam.bayer_pattern))
                 if not self.presel.accepts(score):
                     return

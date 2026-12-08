@@ -3,8 +3,9 @@
 // le mode. Ici, la zone tracée sur l'aperçu du Pi devient la fenêtre lue par
 // l'IMX585 (mode roi du driver), d'où la cadence. Même conversion écran →
 // pixels natifs que l'onglet Capture (app.js). Le canevas de Multicam montre
-// l'empilement, pas l'image capteur : on trace sur /preview.mjpeg, dans une
-// fenêtre à part. Injecté par backend/multicam/pages.py, fichiers Multicam intacts.
+// l'empilement, pas l'image capteur : on trace sur l'image capteur actuelle
+// (/api/mc/snapshot.jpg, rafraîchie), dans une fenêtre à part. Injecté par
+// backend/multicam/pages.py, fichiers Multicam intacts.
 (() => {
   const post = (path, body) => fetch(path, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
@@ -42,7 +43,7 @@
       <div style="max-width:900px;text-align:center">Tracer la zone sur l'aperçu : le capteur ne lira plus
         qu'elle. Un simple clic recentre la fenêtre actuelle.</div>
       <div class="rc3-wrap" style="position:relative;touch-action:none;cursor:crosshair;max-width:min(900px,100%)">
-        <img src="/preview.mjpeg?t=${Date.now()}" style="display:block;max-width:100%;max-height:65vh">
+        <img style="display:block;max-width:100%;max-height:65vh;min-width:200px;min-height:120px">
         <div class="rc3-rect" style="position:absolute;display:none;border:2px solid #fc3;pointer-events:none"></div>
       </div>
       <div class="rc3-info" style="min-height:1.2em"></div>
@@ -53,7 +54,14 @@
     document.body.appendChild(ov);
     const $ = (s) => ov.querySelector(s);
     const wrap = $(".rc3-wrap"), img = $("img"), rect = $(".rc3-rect"), info = $(".rc3-info");
-    const close = () => { img.src = ""; ov.remove(); };
+    // Image ACTUELLE du capteur, rafraîchie en continu : /preview.mjpeg est
+    // figé tant que la page lit le flux /ws/raw (la planète a pu bouger).
+    let open = true;
+    const refresh = () => { if (open) img.src = "/api/mc/snapshot.jpg?t=" + Date.now(); };
+    img.onload = () => setTimeout(refresh, 250);
+    img.onerror = () => setTimeout(refresh, 1000);
+    refresh();
+    const close = () => { open = false; img.src = ""; ov.remove(); };
     $(".rc3-close").onclick = close;
     info.textContent = cur.sensor_crop
       ? `Zone actuelle ${cur.width}×${cur.height}${fpsText(cur.fps_max)}` : `Plein champ ${cur.width}×${cur.height}`;
@@ -62,9 +70,10 @@
       wrap.style.pointerEvents = "none";
     }
     const apply = async (path, body) => {
+      open = false;
       info.textContent = "Réouverture de la caméra…";
       const r = await post(path, body);
-      if (r.error) { info.textContent = "⚠ " + r.error; return; }
+      if (r.error) { info.textContent = "⚠ " + r.error; open = true; refresh(); return; }
       location.reload();   // bornes, mode et dimensions de la page à jour
     };
     $(".rc3-full").onclick = () => apply("/api/control/mode", { name: st.raw_modes_info[0].name });
@@ -108,6 +117,36 @@
     });
   }
 
+  // Suivi de la planète par la fenêtre capteur (page Lucky seulement) : le Pi
+  // déplace la fenêtre en plein flux quand le disque s'écarte du centre
+  // (backend/multicam/raw_stream.py). La page Live Stack le coupe.
+  async function trackField(after) {
+    const lucky = /lucky/.test(location.pathname);
+    let want = false;
+    try { want = lucky && localStorage.getItem("rc3.mc.track") === "1"; } catch (e) {}
+    const cur = await fetch("/api/mc/track").then((r) => r.json()).catch(() => null);
+    if (cur && cur.enabled !== want) post("/api/mc/track", { enabled: want });
+    if (!lucky) return;
+    const f = document.createElement("div");
+    f.className = "field";
+    f.innerHTML = `<label title="Planète entière, zone capteur choisie (crop) : quand le disque s'écarte du centre, le Pi déplace la fenêtre lue par le capteur pour le rattraper, sans couper le flux. Les images prises pendant un déplacement ne sont pas envoyées. Choisir la cible Planète. Activable pendant la capture.">Suivi</label>
+      <label style="display:flex;gap:6px;align-items:center;font-size:12px"><input type="checkbox"> Suivre la planète</label>
+      <div class="rc3-track" style="grid-column:1/-1;font-size:11px;opacity:.8"></div>`;
+    after.insertAdjacentElement("afterend", f);
+    const box = f.querySelector("input"), out = f.querySelector(".rc3-track");
+    box.checked = want;
+    box.onchange = () => {
+      try { localStorage.setItem("rc3.mc.track", box.checked ? "1" : "0"); } catch (e) {}
+      post("/api/mc/track", { enabled: box.checked }).then(show);
+    };
+    function show(s) {
+      if (!s || s.error) return;
+      out.textContent = s.enabled
+        ? `${s.state} · ${s.moves} déplacement(s), ${s.skipped} image(s) écartée(s) · fenêtre ${s.offset[0]}/${s.offset[1]}` : "";
+    }
+    setInterval(() => { if (box.checked) fetch("/api/mc/track").then((r) => r.json()).then(show).catch(() => {}); }, 2000);
+  }
+
   addEventListener("DOMContentLoaded", async () => {
     const st = await fetch("/api/control/status").then((r) => r.json()).catch(() => null);
     if (!st || !st.roi_available) return;
@@ -120,6 +159,7 @@
     f.innerHTML = `<label title="Fenêtre lue par le capteur : seule cette zone est lue, d'où une cadence plus haute (le menu ROI ne fait que recadrer après lecture)">Zone capteur</label>
       <button type="button">✛ ${cur.sensor_crop ? `${cur.width}×${cur.height}${fpsText(cur.fps_max)}` : "Tracer…"}</button>`;
     anchor.insertAdjacentElement("afterend", f);
+    trackField(f);
     f.querySelector("button").onclick = async () => {
       // pendant la capture, l'aperçu du Pi est en pause (image figée) et la
       // réouverture couperait le flux : arrêter d'abord
