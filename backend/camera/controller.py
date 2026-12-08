@@ -416,6 +416,38 @@ class CameraController:
             self._restart()
         log.info("Crop %s, décalage %s", mode.name, self.crop_offset)
 
+    def crop_move_available(self) -> str | None:
+        """None si la fenêtre peut bouger en plein flux, sinon la raison."""
+        if self.profile.crop_ctrl_ids is None:
+            return f"{self.profile.name} : pas de crop déplaçable"
+        if not self.current_raw_mode.sensor_crop:
+            return "mode capteur plein champ (choisir un crop ou la zone libre)"
+        return None
+
+    def move_crop_live(self, dx: int, dy: int) -> tuple[int, int]:
+        """Décale la fenêtre crop de (dx, dy) px natifs SANS relancer le flux :
+        le driver réécrit PIX_HST/PIX_VST, pris en compte dès la trame
+        suivante (mesuré 2026-12-08, tools/test_imx585_crop_move.py). Borné
+        à la matrice ; renvoie le décalage effectivement appliqué."""
+        reason = self.crop_move_available()
+        if reason:
+            raise ValueError(reason)
+        dev = sensor_ctrl.find_subdev(self.profile.name)
+        if dev is None:
+            raise RuntimeError(f"subdev {self.profile.name} introuvable")
+        with self._lock:
+            old = self.crop_offset
+            new = self._clamp_crop(self.current_raw_mode, old[0] + int(dx), old[1] + int(dy))
+            if new == old:
+                return (0, 0)
+            cx, cy = self.profile.crop_ctrl_ids
+            if new[0] != old[0]:
+                sensor_ctrl.set_ctrl(dev, cx, new[0])
+            if new[1] != old[1]:
+                sensor_ctrl.set_ctrl(dev, cy, new[1])
+            self.crop_offset = new
+        return (new[0] - old[0], new[1] - old[1])
+
     def set_wb(self, red: float, blue: float) -> None:
         """Gains couleur de l'ISP (flux "main" seulement, le RAW n'en dépend pas)."""
         self.wb_red = max(0.1, min(8.0, red))

@@ -69,15 +69,24 @@ class LuckyStackController:
         self.saturation = 1.0
         self.clahe_clip = 0.0       # 0 = désactivé
         self.clahe_tiles = 8
+        # Suivi de la planète par la fenêtre du capteur (live, crop seulement)
+        self.track = False
+        self.tracker = None
 
     # ── Live ─────────────────────────────────────────────────────────────
     def start_live(self, camera, restack_interval_s: float = 5.0,
-                   record_ser: bool = False) -> None:
+                   record_ser: bool = False, track: bool | None = None) -> None:
         """`record_ser` : enregistre aussi un SER des frames RAW de la session
-        (dans videos/<date>/) → la session reste re-traitable hors ligne."""
+        (dans videos/<date>/) → la session reste re-traitable hors ligne.
+        `track` : la fenêtre du capteur suit la planète (crop_tracker.py)."""
         if self.mode:
             raise RuntimeError("Lucky Stack déjà actif")
         self._reset()
+        from backend.modes.lucky_stack.crop_tracker import CropTracker
+        if track is not None:
+            self.track = bool(track)
+        self.tracker = CropTracker(camera, lambda: self.engine.target)
+        self.tracker.set_enabled(self.track)
         self.mode = "live"
         self.ser_path = None
         self._thread = threading.Thread(
@@ -104,6 +113,8 @@ class LuckyStackController:
                 shift = max(0, 16 - bits)   # MSB-justifié → vraies valeurs (voir video.py)
             while not stop.is_set():
                 arr, meta = camera.capture_raw_array()
+                if not self.tracker.on_frame(arr):
+                    continue        # juste après un déplacement de la fenêtre
                 self.engine.add_frame(arr)
                 if writer is not None:
                     writer.add_frame((arr >> shift).astype(np.uint16) if shift else arr,
@@ -236,6 +247,18 @@ class LuckyStackController:
         self.engine.target = target
         return target
 
+    def set_track(self, on: bool) -> dict:
+        """Suivi de la planète par la fenêtre, activable pendant le live."""
+        self.track = bool(on)
+        if self.tracker is not None:
+            self.tracker.set_enabled(self.track)
+        return self._track_status()
+
+    def _track_status(self) -> dict:
+        if self.tracker is None or self.mode != "live":
+            return {"enabled": self.track, "state": "arrêté"}
+        return self.tracker.status()
+
     def _pool_status(self) -> dict:
         e = self.engine
         return {"method": "cumul" if e.cumulative else "elite", "capacity": e.buffer_size,
@@ -344,6 +367,7 @@ class LuckyStackController:
                 "recenter": r.recenter,
             },
             "target": self.engine.target,
+            "track": self._track_status(),
             "wavelets": self.wavelets, "wavelet_denoise": self.wavelet_denoise,
             "stretch": self.stretch.as_dict(),
             "color": self._color_status(),

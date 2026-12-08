@@ -43,6 +43,7 @@ class StartLiveBody(StackMethod):
     patch_size: int = Field(20, ge=8, le=64)     # taille des zones d'alignement (px demi-rés.)
     restack_interval_s: float = Field(5.0, gt=0)
     record_ser: bool = False               # enregistre aussi la session en SER
+    track: bool = False                    # la fenêtre du capteur suit la planète
 
 
 class ReplayBody(StackMethod):
@@ -61,6 +62,17 @@ class TargetBody(BaseModel):
 async def target(body: TargetBody, request: Request) -> JSONResponse:
     """Cible, applicable pendant le live (stack suivant)."""
     return JSONResponse({"target": _controller(request).set_target(body.target)})
+
+
+class TrackBody(BaseModel):
+    enabled: bool
+
+
+@router.post("/track")
+async def track(body: TrackBody, request: Request) -> JSONResponse:
+    """Suivi de la planète par la fenêtre crop du capteur (live, déplacement
+    en plein flux), activable pendant le live."""
+    return JSONResponse(_controller(request).set_track(body.enabled))
 
 
 class PoolBody(BaseModel):
@@ -134,7 +146,7 @@ async def start_live(body: StartLiveBody, request: Request) -> JSONResponse:
     camera = request.app.state.camera
     await asyncio.to_thread(camera.set_raw_only, "lucky", True)   # aperçu du stack à la place
     try:
-        ctrl.start_live(camera, body.restack_interval_s, body.record_ser)
+        ctrl.start_live(camera, body.restack_interval_s, body.record_ser, body.track)
     except Exception:
         await asyncio.to_thread(camera.set_raw_only, "lucky", False)
         resume_preview(request.app)

@@ -908,7 +908,16 @@ async function luckyPost(path, body) {
   return r;
 }
 $("lk-live").addEventListener("click", () =>
-  luckyPost("live", { ...luckyParams(), restack_interval_s: 5, record_ser: $("lk-recser").checked }));
+  luckyPost("live", { ...luckyParams(), restack_interval_s: 5, record_ser: $("lk-recser").checked,
+                     track: $("lk-track").checked }));
+// Suivi de la planète par la fenêtre capteur : gardé par le navigateur,
+// appliqué aussi pendant le live
+try { $("lk-track").checked = localStorage.getItem("lucky.track") === "1"; } catch (e) {}
+$("lk-track").addEventListener("change", () => {
+  try { localStorage.setItem("lucky.track", $("lk-track").checked ? "1" : "0"); } catch (e) {}
+  api("/api/lucky/track", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled: $("lk-track").checked }) });
+});
 $("lk-stop").addEventListener("click", () => luckyPost("stop"));
 $("lk-save-png").addEventListener("click", () => luckyPost("save", { formats: ["png"] }));
 $("lk-save-fits").addEventListener("click", () => luckyPost("save", { formats: ["fits"] }));
@@ -999,6 +1008,9 @@ async function luckyRefresh() {
     }
     if (s.last) txt += ` · dernier: ${s.last.n_frames}f ${s.last.n_aps}AP q=${s.last.mean_quality} ${s.last.elapsed_ms}ms` +
       (s.last.recenter ? ` · recentrage ${s.last.recenter}` : "");
+    const tk = s.track;
+    if (s.mode === "live" && tk && tk.enabled)
+      txt += ` · suivi : ${tk.state}, ${tk.moves} déplacement(s), écart ${tk.error[0]}/${tk.error[1]} px, fenêtre ${tk.offset[0]}/${tk.offset[1]}`;
     $("lk-status").textContent = txt;
     if (p.stacks > 0) $("lucky-stack").src = "/api/lucky/stack.jpg?t=" + Date.now();
   } catch (e) {}
